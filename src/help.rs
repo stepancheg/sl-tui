@@ -136,7 +136,7 @@ mod tests {
             height: Height(45),
         };
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(help_lines());
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();

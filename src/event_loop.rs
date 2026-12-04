@@ -27,7 +27,7 @@ use crate::diff::commit_description_lines;
 use crate::diff::file_list_description_rows;
 use crate::diff::file_list_lines;
 use crate::help::help_lines;
-use crate::render::frame::FrameRenderer;
+use crate::render::frame_renderer::FrameRenderer;
 use crate::render::renderer::Renderer;
 use crate::render::renderer::ScrollAnchor;
 use crate::repo::forge::Forge;

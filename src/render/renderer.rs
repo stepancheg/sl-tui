@@ -2,8 +2,6 @@ use std::cmp;
 use std::io;
 use std::io::Write;
 
-use crossterm::Command;
-use crossterm::cursor::MoveTo;
 use unicode_width::UnicodeWidthChar;
 
 use crate::diff::DiffOutput;
@@ -13,11 +11,14 @@ use crate::diff::file_header_index;
 use crate::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
 use crate::render::cursor::FrameCursor;
 use crate::render::frame::Frame;
-use crate::render::frame::FrameRenderer;
+use crate::render::frame::FramePiece;
+use crate::render::frame::FrameRow;
+use crate::render::frame_renderer::FrameRenderer;
 use crate::terminal::height::Height;
 use crate::terminal::line::Line;
 use crate::terminal::line::compile_search;
 use crate::terminal::size::Size;
+use crate::terminal::style::Style;
 use crate::terminal::width::Width;
 use crate::terminal_bg::TerminalBg;
 use crate::theme::search_highlight;
@@ -614,10 +615,6 @@ impl Renderer {
         } else {
             size.width.0.saturating_sub(right_cols).saturating_sub(1)
         };
-        let rows = self.visible_rows(&layout);
-        let mut body = Vec::new();
-        // `Vec` as `Write` does not return an error.
-        let _ = write_one_line(&rows, size.width, &mut body);
         // Cursor only for an editable prompt (`/?`), which sets a caret.
         let show_cursor = self.status_caret.is_some();
         let (label, caret) = match &self.status_label {
@@ -627,13 +624,21 @@ impl Renderer {
             }
             None => (String::new(), 0),
         };
-        let status = status_bar_fingerprint(self.terminal_bg, size.width, &label, &right);
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&body);
-        let _ = write_status_bar(&mut bytes, size, &status);
-        bytes.extend_from_slice(b"\x1b[0m");
+        let mut rows = Vec::new();
+        if size.height.0 > 0 {
+            let body_height = usize::try_from(content_height(size.height)).unwrap_or(0);
+            rows = self.visible_rows(&layout);
+            rows.truncate(body_height);
+            if let Some(last) = rows.last_mut() {
+                last.wraps_to_next = false;
+            }
+            while rows.len() < body_height {
+                rows.push(FrameRow::empty());
+            }
+            rows.push(status_bar_row(self.terminal_bg, size.width, &label, &right));
+        }
         let cursor = frame_cursor_at(size, caret, show_cursor);
-        Frame { bytes, cursor }
+        Frame { size, rows, cursor }
     }
 
     fn viewport_top_row(&self) -> WrappedRow {
@@ -895,7 +900,7 @@ impl Renderer {
         row >= layout.content_start && row < content_end
     }
 
-    fn visible_rows(&self, layout: &ViewLayout) -> Vec<VisualRow> {
+    fn visible_rows(&self, layout: &ViewLayout) -> Vec<FrameRow> {
         let mut rows = Vec::new();
         if layout.pin_rows > 0 {
             if let Some(header) = layout.pin_header {
@@ -913,20 +918,13 @@ impl Renderer {
         let content_end = layout
             .content_start
             .saturating_add(WrappedRow(layout.content_rows));
-        let mut content = visual_rows_in_range(
+        let content = visual_rows_in_range(
             &self.lines,
             self.highlight.as_ref(),
             self.terminal_bg,
             layout.content_start,
             content_end,
         );
-        // The first content row may be a wrap continuation. It must not
-        // glue onto the pinned header.
-        if !rows.is_empty() {
-            if let Some(first) = content.first_mut() {
-                first.soft_wrap = false;
-            }
-        }
         rows.extend(content);
         rows
     }
@@ -1068,17 +1066,12 @@ fn join_status_parts(mode: &str, note: &str, ruler: &str) -> String {
     s
 }
 
-fn status_bar_fingerprint(
-    terminal_bg: TerminalBg,
-    width: Width,
-    label: &str,
-    ruler: &str,
-) -> String {
+fn status_bar_row(terminal_bg: TerminalBg, width: Width, label: &str, ruler: &str) -> FrameRow {
     if width == 0 {
-        return String::new();
+        return FrameRow::empty();
     }
-    let mut line = String::from(terminal_bg.status_bar_sgr());
-    let ruler_cols = display_width(ruler).0.min(width.0);
+    let mut text = String::new();
+    let ruler_cols = cmp::min(display_width(ruler).0, width.0);
     let ruler = if display_width(ruler).0 > width.0 {
         take_prefix_cols(ruler, width)
     } else {
@@ -1087,21 +1080,34 @@ fn status_bar_fingerprint(
     let label_cols = display_width(label).0;
     let mut cols = Width(0);
     if label_cols + ruler_cols <= width.0 {
-        line.push_str(label);
+        text.push_str(label);
         cols += Width(label_cols);
     } else if ruler_cols < width.0 {
         let room = width.0 - ruler_cols - 1;
         let fitted = take_prefix_cols(label, Width(room));
-        line.push_str(&fitted);
+        text.push_str(&fitted);
         cols += display_width(&fitted);
     }
     let pad_until = Width(width.0.saturating_sub(ruler_cols));
     while cols < pad_until {
-        line.push(' ');
+        text.push(' ');
         cols += Width(1);
     }
-    line.push_str(&ruler);
-    line
+    text.push_str(&ruler);
+    let mut style = Style::plain();
+    style.bg = Some(terminal_bg.row_highlight());
+    let mut pieces = Vec::new();
+    pieces.push(FramePiece {
+        style,
+        text,
+        link: None,
+    });
+    FrameRow {
+        pieces,
+        width,
+        wraps_to_next: false,
+        fill_eol: false,
+    }
 }
 
 /// Nvim-style ruler for the viewport: `Top`, `Bot`, or a percent.
@@ -1300,7 +1306,7 @@ fn visual_rows_in_range(
     terminal_bg: TerminalBg,
     start: WrappedRow,
     end: WrappedRow,
-) -> Vec<VisualRow> {
+) -> Vec<FrameRow> {
     let mut rows = Vec::new();
     let terminal_width = lines.width();
     if terminal_width == 0 || start >= end {
@@ -1336,6 +1342,9 @@ fn visual_rows_in_range(
         if acc >= end {
             break;
         }
+    }
+    if let Some(last) = rows.last_mut() {
+        last.wraps_to_next = false;
     }
     rows
 }
@@ -1378,7 +1387,7 @@ fn line_visual_rows(
     highlight: Option<&Highlight>,
     line_idx: usize,
     terminal_bg: TerminalBg,
-) -> Vec<VisualRow> {
+) -> Vec<FrameRow> {
     let mut rows = Vec::new();
     if terminal_width == 0 {
         return rows;
@@ -1394,14 +1403,13 @@ fn line_visual_rows(
         },
         None => None,
     };
-    let mut pieces: Vec<Piece> = Vec::new();
+    let mut pieces: Vec<FramePiece> = Vec::new();
     let mut col = Width(0);
-    let mut soft_wrap = false;
     let mut byte_off = 0usize;
     for span in &line.spans {
-        let plain_sgr = span.style.sgr_sequence();
-        let highlight_sgr = search_highlight(span.style, terminal_bg, false).sgr_sequence();
-        let current_sgr = search_highlight(span.style, terminal_bg, true).sgr_sequence();
+        let plain_style = span.style;
+        let highlight_style = search_highlight(span.style, terminal_bg, false);
+        let current_style = search_highlight(span.style, terminal_bg, true);
         let span_link = span.link.clone();
         for ch in span.content.as_ref().chars() {
             let text = ch.as_str().as_str();
@@ -1409,10 +1417,10 @@ fn line_visual_rows(
             let in_match = ranges
                 .iter()
                 .find(|&&(start, end)| byte_off < end && ch_end > start);
-            let sgr = match in_match {
-                Some(&(start, _)) if current_byte == Some(start) => &current_sgr,
-                Some(_) => &highlight_sgr,
-                None => &plain_sgr,
+            let style = match in_match {
+                Some(&(start, _)) if current_byte == Some(start) => current_style,
+                Some(_) => highlight_style,
+                None => plain_style,
             };
             byte_off = ch_end;
             let w = ch.width();
@@ -1420,26 +1428,25 @@ fn line_visual_rows(
                 continue;
             }
             if col + w > terminal_width {
-                rows.push(VisualRow {
+                rows.push(FrameRow {
                     pieces,
                     width: col,
-                    soft_wrap,
+                    wraps_to_next: col == terminal_width,
                     fill_eol: line.fill_eol,
                 });
                 pieces = Vec::new();
                 col = Width(0);
-                soft_wrap = true;
             }
             let link = span_link.clone();
             match pieces.last_mut() {
-                Some(last) if last.sgr == *sgr && last.link == link => {
+                Some(last) if last.style == style && last.link == link => {
                     last.text.push_str(text);
                 }
                 _ => {
                     let mut owned = String::new();
                     owned.push_str(text);
-                    pieces.push(Piece {
-                        sgr: sgr.clone(),
+                    pieces.push(FramePiece {
+                        style,
                         text: owned,
                         link,
                     });
@@ -1449,10 +1456,10 @@ fn line_visual_rows(
         }
     }
     if !pieces.is_empty() || rows.is_empty() {
-        rows.push(VisualRow {
+        rows.push(FrameRow {
             pieces,
             width: col,
-            soft_wrap,
+            wraps_to_next: false,
             fill_eol: line.fill_eol,
         });
     }
@@ -1465,48 +1472,6 @@ pub(crate) fn terminal_size() -> io::Result<Size> {
         width: Width(u32::from(cols)),
         height: Height(u32::from(rows)),
     })
-}
-
-#[derive(Clone, Eq, PartialEq)]
-struct VisualRow {
-    pieces: Vec<Piece>,
-    width: Width,
-    /// True when this row continues the same logical line after a width wrap.
-    soft_wrap: bool,
-    /// Erase to the end of this screen row with the current background.
-    fill_eol: bool,
-}
-
-#[derive(Clone, Eq, PartialEq)]
-struct Piece {
-    sgr: String,
-    text: String,
-    link: Option<String>,
-}
-
-#[cfg_attr(not(test), expect(dead_code))]
-fn row_fingerprint(row: &VisualRow) -> String {
-    let mut s = String::new();
-    for piece in &row.pieces {
-        s.push_str(&piece.sgr);
-        if let Some(link) = &piece.link {
-            s.push('\u{1}');
-            s.push_str(link);
-            s.push('\u{1}');
-        }
-        s.push_str(&piece.text);
-    }
-    s
-}
-
-/// Append a crossterm command's ANSI form to the frame buffer.
-/// `queue!` executes against a terminal; `write_ansi` only encodes.
-fn write_command(out: &mut impl Write, command: impl Command) -> io::Result<()> {
-    let mut ansi = String::new();
-    command
-        .write_ansi(&mut ansi)
-        .map_err(|_| io::Error::other("command ansi"))?;
-    out.write_all(ansi.as_bytes())
 }
 
 fn frame_cursor_at(size: Size, caret: u32, show_cursor: bool) -> FrameCursor {
@@ -1530,90 +1495,17 @@ fn frame_cursor_at(size: Size, caret: u32, show_cursor: bool) -> FrameCursor {
     FrameCursor::At { col, row }
 }
 
-fn write_status_bar(out: &mut impl Write, size: Size, status: &str) -> io::Result<()> {
-    if size.height.0 == 0 || size.width == 0 || status.is_empty() {
-        return Ok(());
-    }
-    let Ok(row) = u16::try_from(size.height.0 - 1) else {
-        return Ok(());
-    };
-    write_command(out, MoveTo(0, row))?;
-    out.write_all(status.as_bytes())?;
-    Ok(())
-}
-
-/// OSC 8 hyperlink closer.
-const OSC8_CLOSE: &[u8] = b"\x1b]8;;\x1b\\";
-
-fn write_one_line(
-    rows: &[VisualRow],
-    terminal_width: Width,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    let mut last_sgr: Option<String> = None;
-    let mut open_link: Option<String> = None;
-    for (i, row) in rows.iter().enumerate() {
-        if i > 0 {
-            let prev = &rows[i - 1];
-            let soft = row.soft_wrap && prev.width == terminal_width;
-            if !soft {
-                out.write_all(b"\r\n")?;
-            }
-        }
-        for piece in &row.pieces {
-            if open_link != piece.link {
-                if open_link.is_some() {
-                    out.write_all(OSC8_CLOSE)?;
-                }
-                if let Some(link) = &piece.link {
-                    out.write_all(b"\x1b]8;;")?;
-                    out.write_all(link.as_bytes())?;
-                    out.write_all(b"\x1b\\")?;
-                }
-                open_link = piece.link.clone();
-            }
-            if last_sgr.as_deref() != Some(piece.sgr.as_str()) {
-                out.write_all(piece.sgr.as_bytes())?;
-                last_sgr = Some(piece.sgr.clone());
-            }
-            out.write_all(piece.text.as_bytes())?;
-        }
-        // Skip EL on a full-width row that soft-wraps: the terminal
-        // cursor may sit on the right margin, and the next row's text
-        // continues without a newline.
-        let next_soft = match rows.get(i + 1) {
-            Some(next) => next.soft_wrap && row.width == terminal_width,
-            None => false,
-        };
-        if row.fill_eol {
-            if !next_soft {
-                // Close the link so EL cannot extend an OSC 8 run.
-                if open_link.is_some() {
-                    out.write_all(OSC8_CLOSE)?;
-                    open_link = None;
-                }
-                out.write_all(b"\x1b[K")?;
-            }
-        }
-    }
-    if open_link.is_some() {
-        out.write_all(OSC8_CLOSE)?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::cmp;
     use std::num::NonZeroU16;
 
-    use super::line_visual_rows;
-    use super::row_fingerprint;
-    use super::viewport_ruler;
-    use super::visual_rows_in_range;
     use crate::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
     use crate::lines_with_wrapped_row_count::line_visual_row_count;
     use crate::render::renderer::Renderer;
+    use crate::render::renderer::line_visual_rows;
+    use crate::render::renderer::viewport_ruler;
+    use crate::render::renderer::visual_rows_in_range;
     use crate::terminal::color::TerminalColor;
     use crate::terminal::height::Height;
     use crate::terminal::parse::parse_command_output;
@@ -1650,7 +1542,7 @@ mod tests {
     fn draw_screen(input: &[u8], width: u16, height: u16, scroll_downs: u32) -> vt100::Parser {
         let size = size(u32::from(width), u32::from(height));
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(input));
         for _ in 0..scroll_downs {
             renderer.scroll_down();
@@ -1746,7 +1638,7 @@ mod tests {
     #[test]
     fn test_wrapped_line_is_emitted_as_one_line() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(10, 5));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"0123456789abcdefghij"));
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
@@ -1813,10 +1705,11 @@ mod tests {
                     WrappedRow::try_from(end).unwrap(),
                 );
                 assert_eq!(end - start, sliced.len());
-                for (got, expected) in sliced.iter().zip(full[start..end].iter()) {
+                for (i, (got, expected)) in sliced.iter().zip(full[start..end].iter()).enumerate() {
                     assert_eq!(expected.width, got.width);
-                    assert_eq!(expected.soft_wrap, got.soft_wrap);
-                    assert_eq!(row_fingerprint(expected), row_fingerprint(got));
+                    let expected_wraps = i + 1 < sliced.len() && expected.wraps_to_next;
+                    assert_eq!(expected_wraps, got.wraps_to_next);
+                    assert_eq!(expected.pieces, got.pieces);
                 }
             }
         }
@@ -1833,7 +1726,7 @@ mod tests {
     #[test]
     fn test_scroll_top_and_bottom() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(10, 3));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\nd\n"));
         renderer.scroll_bottom();
         let mut buf = Vec::new();
@@ -1861,7 +1754,7 @@ mod tests {
     #[test]
     fn test_scroll_position_follows_text_across_width_change() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(5, 3));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         // Width 5 wraps "0123456789abcdefghij" into 01234/56789/abcde/fghij.
         renderer.set_lines(parse_command_output(b"0123456789abcdefghij\nWXYZ\n"));
         renderer.scroll_down();
@@ -1885,7 +1778,7 @@ mod tests {
     #[test]
     fn test_scroll_page_down_and_up() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(10, 3));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\nd\ne\nf\n"));
         renderer.scroll_page_down();
         let mut buf = Vec::new();
@@ -1942,7 +1835,7 @@ mod tests {
     #[test]
     fn test_draw_skips_when_visible_unchanged() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(10, 2));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\n"));
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
@@ -1955,7 +1848,7 @@ mod tests {
     #[test]
     fn test_draw_skips_when_change_is_below_visible_area() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(10, 3));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\n"));
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
@@ -1968,7 +1861,7 @@ mod tests {
     #[test]
     fn test_draw_writes_when_visible_area_changes() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(10, 3));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\n"));
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
@@ -1981,7 +1874,7 @@ mod tests {
     #[test]
     fn test_redraw_writes_when_visible_unchanged() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(10, 2));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\n"));
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
@@ -2007,7 +1900,7 @@ diff --git a/foo b/foo
         let width = crate::terminal::width::Width(40);
         let lines = crate::diff::file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &[]);
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 10));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(lines);
         renderer.set_status_label(Some(String::from("Enter: go to file")));
         let mut buf = Vec::new();
@@ -2025,7 +1918,7 @@ diff --git a/foo b/foo
     fn test_search_highlight_sets_bg() {
         let size = size(20, 3);
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"xxFOOyy\na\x1b[31mFOO\x1b[0mb\n"));
         renderer.set_highlight(Some("FOO".to_owned()), Some((0, 2)), false);
         let mut buf = Vec::new();
@@ -2087,7 +1980,7 @@ diff --git a/foo b/foo
     #[test]
     fn test_status_bar_shows_untracked_note() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(28, 2));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\n"));
         renderer.set_status_note(Some(String::from("3 untracked")));
         let mut buf = Vec::new();
@@ -2108,7 +2001,7 @@ diff --git a/foo b/foo
     #[test]
     fn test_status_bar_shows_diff_mode() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 2));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\n"));
         renderer.set_status_mode(Some(String::from("diff -c .")));
         renderer.set_status_note(Some(String::from("3 untracked")));
@@ -2134,7 +2027,7 @@ diff --git a/foo b/foo
     #[test]
     fn test_status_bar_light_grey_on_light_bg() {
         let mut renderer = Renderer::new(TerminalBg::Light, size(10, 2));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\n"));
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
@@ -2151,7 +2044,7 @@ diff --git a/foo b/foo
     fn test_status_update_does_not_repaint_body() {
         let size = size(10, 3);
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\nd\n"));
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
@@ -2167,7 +2060,7 @@ diff --git a/foo b/foo
     #[test]
     fn test_draw_writes_when_end_indicator_appears() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(10, 3));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\n"));
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
@@ -2189,7 +2082,7 @@ diff --git a/foo b/foo
     fn draw_diff(input: &[u8], width: u16, height: u16, scroll_downs: u32) -> vt100::Parser {
         let size = size(u32::from(width), u32::from(height));
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_diff(crate::diff::parse_diff(input));
         for _ in 0..scroll_downs {
             renderer.scroll_down();
@@ -2415,7 +2308,7 @@ diff --git a/foo b/foo
         let mut input = context_file_diff("foo", 20);
         input.push_str(&context_file_diff("bar", 20));
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 8));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_diff(crate::diff::parse_diff(input.as_bytes()));
         renderer.scroll_bottom();
         let mut buf = Vec::new();
@@ -2439,7 +2332,7 @@ diff --git a/foo b/foo
         }
         text.push_str(" last\n");
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 8));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_diff(crate::diff::parse_diff(text.as_bytes()));
         renderer.scroll_bottom();
         let mut buf = Vec::new();
@@ -2464,7 +2357,7 @@ diff --git a/foo b/foo
     #[test]
     fn test_non_diff_scroll_bottom_unchanged() {
         let mut renderer = Renderer::new(TerminalBg::Dark, size(10, 3));
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\nd\ne\nf\n"));
         renderer.scroll_bottom();
         let mut buf = Vec::new();

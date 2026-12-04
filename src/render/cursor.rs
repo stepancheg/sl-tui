@@ -8,7 +8,7 @@ use crossterm::queue;
 
 /// Where the terminal cursor sits after the frame is painted.
 /// Always applied after the frame contents.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FrameCursor {
     Hidden,
     /// 0-based column and row.

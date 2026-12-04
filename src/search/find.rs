@@ -437,7 +437,7 @@ mod tests {
     fn test_occurrence_index_on_same_line() {
         let size = size(20, 6);
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"foo foo\nbar\nfoo\nx\nx\nx\nx\nx\n"));
         let mut search = Search::new();
         assert_eq!(

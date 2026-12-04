@@ -289,7 +289,7 @@ mod tests {
     fn test_status_bar_shows_prompt() {
         let size = size(10, 3);
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\nd\n"));
         renderer.set_status_label(Some("/foo".to_owned()));
         let mut buf = Vec::new();

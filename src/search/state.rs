@@ -311,7 +311,7 @@ mod tests {
     fn test_toggle_ignore_case_refreshes_hits() {
         let size = size(10, 6);
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame::FrameRenderer::new();
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"FOO\nfoo\nFoo\nbar\n"));
         let mut search = Search::new();
         assert_eq!(

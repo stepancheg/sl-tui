@@ -1,54 +1,47 @@
-use std::io;
-use std::io::Write;
-
-use crossterm::cursor::MoveTo;
-use crossterm::queue;
-use crossterm::terminal::Clear;
-use crossterm::terminal::ClearType;
-
 use crate::render::cursor::FrameCursor;
+use crate::terminal::size::Size;
+use crate::terminal::style::Style;
+use crate::terminal::width::Width;
 
-/// A finished terminal frame: contents plus the cursor that follows.
-///
-/// The presenter moves to (0, 0) and clears before writing `bytes`.
-/// The cursor is applied after the contents.
-#[derive(Clone, Eq, PartialEq)]
-pub(crate) struct Frame {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) cursor: FrameCursor,
+/// A styled run of text (and optional OSC 8 hyperlink) within a [`FrameRow`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct FramePiece {
+    pub(crate) style: Style,
+    pub(crate) text: String,
+    pub(crate) link: Option<String>,
 }
 
-/// Stateful frame output. Keeps the previous frame and skips the
-/// terminal write when the new frame equals it. The cursor is written
-/// after the frame contents.
-pub(crate) struct FrameRenderer {
-    prev: Option<Frame>,
+/// One visual screen row in a [`Frame`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct FrameRow {
+    pub(crate) pieces: Vec<FramePiece>,
+    pub(crate) width: Width,
+    /// True when this row auto-wraps directly into the following row
+    /// without a newline.
+    pub(crate) wraps_to_next: bool,
+    /// Erase to the end of this screen row with the active background.
+    pub(crate) fill_eol: bool,
 }
 
-impl FrameRenderer {
-    pub(crate) fn new() -> FrameRenderer {
-        FrameRenderer { prev: None }
-    }
-
-    pub(crate) fn render(&mut self, out: &mut impl Write, frame: Frame) -> io::Result<()> {
-        match &self.prev {
-            Some(prev) if *prev == frame => {
-                return Ok(());
-            }
-            Some(prev) if prev.bytes == frame.bytes => {
-                frame.cursor.write(out)?;
-                out.flush()?;
-            }
-            _ => {
-                // Home the cursor and clear, then paint from (0, 0).
-                queue!(out, MoveTo(0, 0), Clear(ClearType::All))?;
-                out.write_all(&frame.bytes)?;
-                // Cursor is always the last command.
-                frame.cursor.write(out)?;
-                out.flush()?;
-            }
+impl FrameRow {
+    pub(crate) fn empty() -> FrameRow {
+        FrameRow {
+            pieces: Vec::new(),
+            width: Width(0),
+            wraps_to_next: false,
+            fill_eol: false,
         }
-        self.prev = Some(frame);
-        Ok(())
     }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pieces.is_empty() && !self.fill_eol
+    }
+}
+
+/// A finished terminal frame: dimensions, screen rows, and the cursor that follows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Frame {
+    pub(crate) size: Size,
+    pub(crate) rows: Vec<FrameRow>,
+    pub(crate) cursor: FrameCursor,
 }
