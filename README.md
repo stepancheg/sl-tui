@@ -2,7 +2,8 @@
 
 A terminal UI for [Sapling](https://sapling-scm.com/). With no
 subcommand it opens the smartlog. `diff` (alias `di`) opens a live
-working-copy diff or a pull request. `show` opens one commit.
+working-copy diff or a pull request. `status` (alias `st`) opens the
+working-copy diff stat. `show` opens one commit.
 
 While an agent is editing the tree, the diff is re-run on an interval.
 The smartlog is re-queried on that interval while it is open.
@@ -66,6 +67,8 @@ sl-tui              smartlog (Sapling); diff if the repo is git-only
 sl-tui sl           smartlog (Sapling); same as no subcommand
 sl-tui diff         working-copy diff
 sl-tui di           same as diff
+sl-tui status       working-copy diff stat (same as `diff --stat`)
+sl-tui st           same as status
 sl-tui show [REV]   commit message and diff (default `.`)
 ```
 

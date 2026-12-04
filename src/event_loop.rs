@@ -119,7 +119,7 @@ enum Mode {
 }
 
 /// Which view to show when the pager starts.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StartView {
     Diff,
     Stat,

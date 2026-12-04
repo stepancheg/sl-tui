@@ -81,6 +81,9 @@ enum Command {
     Show(ShowCommand),
 
     Sl(SlCommand),
+
+    #[clap(visible_alias = "st")]
+    Status(StatusCommand),
 }
 
 /// Open the smartlog
@@ -89,6 +92,14 @@ enum Command {
 #[derive(clap::Args, Debug)]
 #[clap(verbatim_doc_comment)]
 struct SlCommand {}
+
+/// Show working-copy file status
+///
+/// Equivalent to `diff --stat`: compares the working copy and opens
+/// the diff stat view.
+#[derive(clap::Args, Debug)]
+#[clap(verbatim_doc_comment)]
+struct StatusCommand {}
 
 /// Show a commit message and diff
 ///
@@ -193,34 +204,7 @@ async fn main() -> anyhow::Result<()> {
         CaptureSpec::Commit { tool, .. } => Some(*tool),
         CaptureSpec::Fixed { .. } => diff_tool().ok(),
     };
-    let start_view = match &args.command {
-        None => match menu_tool {
-            // No subcommand behaves as `sl`. A git-only repository
-            // has no smartlog, so open the diff.
-            Some(DiffTool::Sl) => StartView::Tree,
-            Some(DiffTool::Git) => StartView::Diff,
-            None => StartView::Diff,
-        },
-        Some(Command::Sl(_)) => match menu_tool {
-            Some(DiffTool::Sl) => StartView::Tree,
-            Some(DiffTool::Git) => anyhow::bail!("sl requires a Sapling repository"),
-            None => anyhow::bail!("sl requires a Sapling repository"),
-        },
-        Some(Command::Diff(diff)) => {
-            if diff.stat {
-                StartView::Stat
-            } else {
-                StartView::Diff
-            }
-        }
-        Some(Command::Show(show)) => {
-            if show.stat {
-                StartView::Stat
-            } else {
-                StartView::Diff
-            }
-        }
-    };
+    let start_view = start_view(&args, menu_tool)?;
     let spec = Arc::new(Mutex::new(spec));
     let context = Arc::new(AtomicU32::new(initial_context(&args).min(MAX_CONTEXT)));
     let history = History::load_from_home().await;
@@ -282,11 +266,44 @@ async fn main() -> anyhow::Result<()> {
     .await
 }
 
+fn start_view(args: &Args, menu_tool: Option<DiffTool>) -> anyhow::Result<StartView> {
+    match &args.command {
+        None => match menu_tool {
+            // No subcommand behaves as `sl`. A git-only repository
+            // has no smartlog, so open the diff.
+            Some(DiffTool::Sl) => Ok(StartView::Tree),
+            Some(DiffTool::Git) => Ok(StartView::Diff),
+            None => Ok(StartView::Diff),
+        },
+        Some(Command::Sl(_)) => match menu_tool {
+            Some(DiffTool::Sl) => Ok(StartView::Tree),
+            Some(DiffTool::Git) => anyhow::bail!("sl requires a Sapling repository"),
+            None => anyhow::bail!("sl requires a Sapling repository"),
+        },
+        Some(Command::Diff(diff)) => {
+            if diff.stat {
+                Ok(StartView::Stat)
+            } else {
+                Ok(StartView::Diff)
+            }
+        }
+        Some(Command::Show(show)) => {
+            if show.stat {
+                Ok(StartView::Stat)
+            } else {
+                Ok(StartView::Diff)
+            }
+        }
+        Some(Command::Status(_)) => Ok(StartView::Stat),
+    }
+}
+
 fn initial_context(args: &Args) -> u32 {
     match &args.command {
         Some(Command::Diff(diff)) => diff.context,
         Some(Command::Show(show)) => show.context,
         Some(Command::Sl(_)) => DEFAULT_CONTEXT,
+        Some(Command::Status(_)) => DEFAULT_CONTEXT,
         None => DEFAULT_CONTEXT,
     }
 }
@@ -310,6 +327,7 @@ fn capture_spec(args: &Args) -> anyhow::Result<CaptureSpec> {
         Some(Command::Diff(diff)) => Some(diff),
         Some(Command::Show(_)) => None,
         Some(Command::Sl(_)) => None,
+        Some(Command::Status(_)) => None,
         None => None,
     };
     if let Some(number) = diff.and_then(|d| d.origin_pr) {
@@ -379,6 +397,14 @@ mod tests {
     use clap::Parser;
 
     use crate::Args;
+    use crate::Command;
+    use crate::capture::CaptureSpec;
+    use crate::capture_spec;
+    use crate::event_loop::StartView;
+    use crate::initial_context;
+    use crate::repo::repo::DEFAULT_CONTEXT;
+    use crate::repo::repo::DiffTool;
+    use crate::start_view;
 
     #[test]
     fn test_sl_and_git_flags_conflict() {
@@ -404,9 +430,10 @@ mod tests {
 
     fn diff_args(args: &Args) -> &crate::DiffCommand {
         match &args.command {
-            Some(crate::Command::Diff(diff)) => diff,
-            Some(crate::Command::Show(_)) => panic!("expected diff subcommand"),
-            Some(crate::Command::Sl(_)) => panic!("expected diff subcommand"),
+            Some(Command::Diff(diff)) => diff,
+            Some(Command::Show(_)) => panic!("expected diff subcommand"),
+            Some(Command::Sl(_)) => panic!("expected diff subcommand"),
+            Some(Command::Status(_)) => panic!("expected diff subcommand"),
             None => panic!("expected diff subcommand"),
         }
     }
@@ -548,6 +575,40 @@ mod tests {
             true,
             err.to_string().contains("--stat") || err.to_string().contains("stat")
         );
+    }
+
+    #[test]
+    fn test_status_and_st_open_working_copy_stat() {
+        for subcommand in ["status", "st"] {
+            let args = Args::try_parse_from(["sl-tui", subcommand, "--sl"]).unwrap();
+            assert_eq!(true, matches!(args.command, Some(Command::Status(_))));
+            assert_eq!(DEFAULT_CONTEXT, initial_context(&args));
+            assert_eq!(
+                StartView::Stat,
+                start_view(&args, Some(DiffTool::Sl)).unwrap()
+            );
+            assert_eq!(
+                StartView::Stat,
+                start_view(&args, Some(DiffTool::Git)).unwrap()
+            );
+            match capture_spec(&args).unwrap() {
+                CaptureSpec::Live { tool, rev } => {
+                    assert_eq!(DiffTool::Sl, tool);
+                    assert_eq!(None, rev);
+                }
+                CaptureSpec::Commit { .. } => panic!("expected live working-copy diff"),
+                CaptureSpec::Fixed { .. } => panic!("expected live working-copy diff"),
+            }
+        }
+        let args = Args::try_parse_from(["sl-tui", "st", "--git"]).unwrap();
+        match capture_spec(&args).unwrap() {
+            CaptureSpec::Live { tool, rev } => {
+                assert_eq!(DiffTool::Git, tool);
+                assert_eq!(None, rev);
+            }
+            CaptureSpec::Commit { .. } => panic!("expected live working-copy diff"),
+            CaptureSpec::Fixed { .. } => panic!("expected live working-copy diff"),
+        }
     }
 }
 
