@@ -8,6 +8,8 @@ pub(crate) const UNKNOWN_COMMAND_PREFIX: &str = "unknown command: ";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Command {
     Help,
+    Prev,
+    Next,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -24,6 +26,8 @@ pub(crate) fn parse_command(input: &str) -> CommandParse {
     }
     match trimmed {
         "h" | "help" => CommandParse::Command(Command::Help),
+        "prev" => CommandParse::Command(Command::Prev),
+        "next" => CommandParse::Command(Command::Next),
         other => CommandParse::Unknown(other.to_owned()),
     }
 }
@@ -104,6 +108,8 @@ mod tests {
             CommandParse::Command(Command::Help),
             parse_command("  help  ")
         );
+        assert_eq!(CommandParse::Command(Command::Prev), parse_command("prev"));
+        assert_eq!(CommandParse::Command(Command::Next), parse_command("next"));
         assert_eq!(
             CommandParse::Unknown(String::from("foo")),
             parse_command("foo")

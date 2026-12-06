@@ -16,7 +16,6 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use tokio::sync::mpsc::Receiver;
-use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -36,6 +35,7 @@ use crate::help::help_lines;
 use crate::render::frame_renderer::FrameRenderer;
 use crate::render::renderer::Renderer;
 use crate::render::renderer::ScrollAnchor;
+use crate::render::renderer::terminal_size;
 use crate::repo::forge::Forge;
 use crate::repo::pr_status::PR_STATUS_REFRESH;
 use crate::repo::pr_status::PrStatus;
@@ -65,7 +65,9 @@ use crate::smartlog::SmartlogSelection;
 use crate::smartlog::commit_header_row;
 use crate::smartlog::commit_row_range;
 use crate::smartlog::render_lines;
+use crate::terminal::guard::run_in_main_screen;
 use crate::terminal::height::Height;
+use crate::terminal::key_reader::KeyReader;
 use crate::terminal::line::Line;
 use crate::terminal::line::compile_search;
 use crate::terminal::line::fold_case;
@@ -80,10 +82,16 @@ use crate::util::mark::NOT_SET;
 use crate::util::notify_pair::NotifyTx;
 use crate::util::time::ts_secs::TimestampsSecs;
 
+struct ExternalCommand {
+    program: &'static str,
+    args: &'static [&'static str],
+}
+
 enum KeyResult {
     Continue,
     Quit,
     Refresh,
+    RunExternal(ExternalCommand),
 }
 
 /// How Enter / `c` / `v` on a smartlog row opens a diff.
@@ -264,7 +272,7 @@ impl EventLoop {
         mut self,
         first_lines: DiffOutput,
         output_rx: Receiver<DiffOutput>,
-        keys: UnboundedReceiver<io::Result<Event>>,
+        keys: KeyReader,
         refresh_tx: NotifyTx,
         capture_task: AbortOnDropHandle<()>,
         smartlog_rx: Option<Receiver<SmartlogPollMsg>>,
@@ -289,7 +297,7 @@ impl EventLoop {
         &mut self,
         first_lines: DiffOutput,
         mut output_rx: Receiver<DiffOutput>,
-        mut keys: UnboundedReceiver<io::Result<Event>>,
+        mut keys: KeyReader,
         refresh_tx: NotifyTx,
         capture_task: AbortOnDropHandle<()>,
         mut smartlog_rx: Option<Receiver<SmartlogPollMsg>>,
@@ -348,6 +356,23 @@ impl EventLoop {
                                     // Wakes the interval wait. A permit is stored if a
                                     // capture is in progress, so the next wait is skipped.
                                     refresh_tx.notify_one();
+                                }
+                                KeyResult::RunExternal(cmd) => {
+                                    keys.suspend().await;
+                                    let succeeded = run_in_main_screen(cmd.program, cmd.args)?;
+                                    keys.resume();
+                                    if let Ok(size) = terminal_size() {
+                                        self.size = size;
+                                        self.renderer.update_size(self.size);
+                                        self.help_renderer.update_size(self.size);
+                                    }
+                                    self.frames.invalidate();
+                                    refresh_tx.notify_one();
+                                    if matches!(self.mode, Mode::Smartlog) {
+                                        self.refresh_smartlog_after_command(succeeded, &mut out)?;
+                                    } else {
+                                        self.draw_active_renderer(&mut out)?;
+                                    }
                                 }
                             }
                         }
@@ -790,7 +815,19 @@ impl EventLoop {
                 self.record_command_history(&input);
                 match parse_command(&input) {
                     CommandParse::Empty => self.restore_after_command(back, prev_label, None, out),
-                    CommandParse::Command(Command::Help) => self.open_help(back.help_back(), out),
+                    CommandParse::Command(Command::Help) => {
+                        if !back.uses_help_renderer() {
+                            let label = self.search.match_label(self.renderer.lines());
+                            self.renderer.set_status_label(label);
+                        }
+                        self.open_help(back.help_back(), out)
+                    }
+                    CommandParse::Command(Command::Prev) => {
+                        self.run_sl_command(back, prev_label, &["prev"], out)
+                    }
+                    CommandParse::Command(Command::Next) => {
+                        self.run_sl_command(back, prev_label, &["next"], out)
+                    }
                     CommandParse::Unknown(name) => {
                         let msg = format!("{UNKNOWN_COMMAND_PREFIX}{name}");
                         self.status_error = Some(msg.clone());
@@ -799,6 +836,41 @@ impl EventLoop {
                 }
             }
         }
+    }
+
+    fn run_sl_command(
+        &mut self,
+        back: CommandBack,
+        prev_label: Option<String>,
+        args: &'static [&'static str],
+        out: &mut io::Stdout,
+    ) -> anyhow::Result<KeyResult> {
+        if self.tool != Some(DiffTool::Sl) {
+            let msg = String::from("command requires sl");
+            self.status_error = Some(msg.clone());
+            return self.restore_after_command(back, prev_label, Some(msg), out);
+        }
+        self.restore_after_command(back, prev_label, None, out)?;
+        Ok(KeyResult::RunExternal(ExternalCommand {
+            program: "sl",
+            args,
+        }))
+    }
+
+    fn refresh_smartlog_after_command(
+        &mut self,
+        select_current: bool,
+        out: &mut io::Stdout,
+    ) -> anyhow::Result<()> {
+        self.open_smartlog(out)?;
+        if select_current {
+            if let Some(view) = &self.smartlog {
+                let index = current_commit_index(view).unwrap_or(0);
+                self.smartlog_sel = SmartlogSelection::at(view, index);
+                self.paint_smartlog(true, out)?;
+            }
+        }
+        Ok(())
     }
 
     fn on_prompt_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<()> {

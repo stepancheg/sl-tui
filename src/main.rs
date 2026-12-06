@@ -15,19 +15,13 @@ mod theme;
 mod util;
 mod wrapped_row;
 
-use std::io;
 use std::panic;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use clap::Parser;
-use crossterm::event::Event;
 use tokio::sync::mpsc;
-use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::capture::CaptureSpec;
@@ -47,6 +41,7 @@ use crate::repo::sl::smartlog_actor::SmartlogActor;
 use crate::search::history::store::History;
 use crate::terminal::guard::TerminalGuard;
 use crate::terminal::guard::restore_terminal;
+use crate::terminal::key_reader::KeyReader;
 use crate::terminal_bg::query_terminal_bg;
 use crate::util::notify_pair::NotifyTx;
 
@@ -233,10 +228,7 @@ async fn main() -> anyhow::Result<()> {
     let size = terminal_size()?;
 
     // One reader thread: crossterm events must not be polled concurrently.
-    // `poll` with a timeout lets the thread exit after `stop` is set.
-    let stop = Arc::new(AtomicBool::new(false));
-    let _stop_on_drop = StopOnDrop(Arc::clone(&stop));
-    let (_key_reader, keys) = spawn_key_reader(stop);
+    let keys = KeyReader::spawn();
 
     // Spawn the tree actors first and hand their channel ends to the
     // UI loop. The handles stay in this scope until `run` returns.
@@ -362,35 +354,6 @@ fn capture_spec(args: &Args) -> anyhow::Result<CaptureSpec> {
         tool,
         rev: diff.and_then(|d| d.rev.clone()),
     })
-}
-
-fn spawn_key_reader(
-    stop: Arc<AtomicBool>,
-) -> (AbortOnDropHandle<()>, UnboundedReceiver<io::Result<Event>>) {
-    let (tx, rx) = mpsc::unbounded_channel();
-    let handle = AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
-        while !stop.load(Ordering::SeqCst) {
-            match crossterm::event::poll(Duration::from_millis(50)) {
-                Ok(false) => {}
-                Ok(true) => match crossterm::event::read() {
-                    Ok(event) => {
-                        if tx.send(Ok(event)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        let _ = tx.send(Err(err));
-                        break;
-                    }
-                },
-                Err(err) => {
-                    let _ = tx.send(Err(err));
-                    break;
-                }
-            }
-        }
-    }));
-    (handle, rx)
 }
 
 #[cfg(test)]
@@ -610,14 +573,5 @@ mod tests {
             CaptureSpec::Commit { .. } => panic!("expected live working-copy diff"),
             CaptureSpec::Fixed { .. } => panic!("expected live working-copy diff"),
         }
-    }
-}
-
-/// Sets the key-reader stop flag when the watch loop exits.
-struct StopOnDrop(Arc<AtomicBool>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
     }
 }

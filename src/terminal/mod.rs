@@ -4,6 +4,7 @@ pub(crate) mod color;
 pub(crate) mod esc;
 pub(crate) mod guard;
 pub(crate) mod height;
+pub(crate) mod key_reader;
 pub(crate) mod line;
 pub(crate) mod parse;
 pub(crate) mod size;
