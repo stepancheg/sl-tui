@@ -3,7 +3,8 @@ use std::mem;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
-use unicode_width::UnicodeWidthChar;
+
+use crate::terminal::width::Width;
 
 pub(crate) struct Prompt {
     prefix: char,
@@ -78,8 +79,7 @@ impl Prompt {
     pub(crate) fn caret_cols(&self) -> u32 {
         let mut cols = 1u32;
         for c in self.query[..self.cursor].chars() {
-            let w = u32::try_from(c.width_cjk().unwrap_or(0)).unwrap_or(0);
-            cols = cols.saturating_add(w);
+            cols = cols.saturating_add(Width::of_char(c).0);
         }
         cols
     }

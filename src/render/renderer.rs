@@ -2,8 +2,6 @@ use std::cmp;
 use std::io;
 use std::io::Write;
 
-use unicode_width::UnicodeWidthChar;
-
 use crate::diff::DiffOutput;
 use crate::diff::FileHeaderSpan;
 use crate::diff::FileKey;
@@ -1145,7 +1143,7 @@ fn display_width(s: &str) -> Width {
 }
 
 fn char_width(c: char) -> u32 {
-    u32::try_from(c.width_cjk().unwrap_or(0)).unwrap_or(0)
+    Width::of_char(c).0
 }
 
 fn take_prefix_cols(s: &str, width: Width) -> String {

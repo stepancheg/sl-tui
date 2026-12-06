@@ -1,6 +1,5 @@
 use compact_str::CompactString;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::terminal::width::Width;
 
@@ -20,7 +19,7 @@ impl TerminalChar {
         if graphemes.next().is_none() || graphemes.next().is_some() {
             return None;
         }
-        let width = Width(s.width_cjk() as u32);
+        let width = Width::of_str(s);
         if width != Width(1) && width != Width(2) {
             return None;
         }
@@ -34,7 +33,7 @@ impl TerminalChar {
     }
 
     pub(crate) fn width(&self) -> Width {
-        Width(self.text.as_str().width_cjk() as u32)
+        Width::of_str(self.text.as_str())
     }
 }
 

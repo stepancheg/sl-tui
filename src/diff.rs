@@ -1,10 +1,10 @@
 use bstr::ByteSlice;
-use unicode_width::UnicodeWidthChar;
 
 use crate::terminal::esc::strip_esc;
 use crate::terminal::line::Line;
 use crate::terminal::parse::parse_command_output;
 use crate::terminal::style::Style;
+use crate::terminal::width::Width;
 use crate::theme::diff_delete_style;
 use crate::theme::diff_file_header_style;
 use crate::theme::diff_hunk_header_style;
@@ -1207,8 +1207,7 @@ fn expand_tabs(s: &str) -> String {
             continue;
         }
         out.push(c);
-        let w = u32::try_from(c.width_cjk().unwrap_or(0)).unwrap_or(0);
-        col = col.saturating_add(w);
+        col = col.saturating_add(Width::of_char(c).0);
     }
     out
 }

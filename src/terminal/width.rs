@@ -1,6 +1,9 @@
 use std::convert::TryFrom;
 use std::num::TryFromIntError;
 
+use unicode_width::UnicodeWidthChar;
+use unicode_width::UnicodeWidthStr;
+
 /// Terminal columns. Not a byte or character count; a wide glyph counts as two.
 #[derive(
     Clone,
@@ -21,6 +24,14 @@ use std::num::TryFromIntError;
 pub(crate) struct Width(pub u32);
 
 impl Width {
+    pub(crate) fn of_str(s: &str) -> Width {
+        Width(u32::try_from(s.width_cjk()).unwrap_or(u32::MAX))
+    }
+
+    pub(crate) fn of_char(c: char) -> Width {
+        Width(u32::try_from(c.width_cjk().unwrap_or(0)).unwrap_or(0))
+    }
+
     #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn checked_sub(self, other: Width) -> Option<Width> {
         self.0.checked_sub(other.0).map(Width)
@@ -43,5 +54,21 @@ impl TryFrom<usize> for Width {
 impl PartialEq<u32> for Width {
     fn eq(&self, other: &u32) -> bool {
         self.0 == *other
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::terminal::width::Width;
+
+    #[test]
+    fn test_width_of_str_and_char() {
+        assert_eq!(Width(0), Width::of_str(""));
+        assert_eq!(Width(5), Width::of_str("hello"));
+        assert_eq!(Width(2), Width::of_str("日"));
+        assert_eq!(Width(1), Width::of_str("a\u{0308}"));
+        assert_eq!(Width(1), Width::of_char('a'));
+        assert_eq!(Width(2), Width::of_char('日'));
+        assert_eq!(Width(0), Width::of_char('\u{0308}'));
     }
 }

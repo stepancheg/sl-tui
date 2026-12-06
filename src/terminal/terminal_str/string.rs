@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::fmt::Display;
 
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::terminal::terminal_char::TerminalChar;
 use crate::terminal::terminal_str::str::TerminalStr;
@@ -44,7 +43,7 @@ impl TerminalString {
                 return None;
             }
         }
-        let width = Width::try_from(s.width_cjk()).ok()?;
+        let width = Width::of_str(&s);
         Some(TerminalString { content: s, width })
     }
 
@@ -59,10 +58,7 @@ impl TerminalString {
             }
             content.push(c);
         }
-        let width = match Width::try_from(content.width_cjk()) {
-            Ok(width) => width,
-            Err(_) => Width(0),
-        };
+        let width = Width::of_str(&content);
         TerminalString {
             content: Cow::Owned(content),
             width,

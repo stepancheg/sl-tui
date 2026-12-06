@@ -21,7 +21,7 @@ impl TerminalCharRef {
     }
 
     pub(crate) fn width(&self) -> Width {
-        Width(unicode_width::UnicodeWidthStr::width_cjk(&self.0) as u32)
+        Width::of_str(&self.0)
     }
 
     #[expect(dead_code)]

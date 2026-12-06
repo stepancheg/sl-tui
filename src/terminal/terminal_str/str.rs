@@ -3,7 +3,6 @@ use std::fmt::Debug;
 use std::ops::Deref;
 
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::terminal::terminal_str::chars::TerminalChars;
 use crate::terminal::terminal_str::string::TerminalString;
@@ -81,7 +80,7 @@ impl<'a> TerminalStr<'a> {
         if s.chars().any(|c| c.is_control()) {
             return None;
         }
-        let width = Width::try_from(s.width_cjk()).ok()?;
+        let width = Width::of_str(s);
         Some(TerminalStr { content: s, width })
     }
 
@@ -151,7 +150,7 @@ impl<'a> TerminalStr<'a> {
         let mut cum = Width(0);
         let mut split_idx = 0;
         for (i, g) in self.content.grapheme_indices(true) {
-            let w = Width(g.width_cjk() as u32);
+            let w = Width::of_str(g);
             if cum + w > count {
                 break;
             }
@@ -170,7 +169,7 @@ impl<'a> TerminalStr<'a> {
         let mut cum = Width(0);
         let mut split_idx = self.content.len();
         for (i, g) in self.content.grapheme_indices(true).rev() {
-            let w = Width(g.width_cjk() as u32);
+            let w = Width::of_str(g);
             if cum + w > count {
                 break;
             }
