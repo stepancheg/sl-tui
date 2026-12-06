@@ -337,7 +337,7 @@ mod tests {
                 .status(search.match_label(renderer.lines()).as_deref())
         );
         let mut buf = Vec::new();
-        renderer.redraw(&mut buf, &mut prev).unwrap();
+        renderer.draw(&mut buf, &mut prev).unwrap();
         let mut parser =
             vt100::Parser::new(NonZeroU16::new(6).unwrap(), NonZeroU16::new(10).unwrap(), 0);
         parser.process(&buf);

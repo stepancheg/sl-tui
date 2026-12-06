@@ -6,7 +6,7 @@ use crossterm::event::KeyModifiers;
 use unicode_width::UnicodeWidthChar;
 
 pub(crate) struct Prompt {
-    forward: bool,
+    prefix: char,
     query: String,
     /// Byte offset into `query`, always on a char boundary.
     cursor: usize,
@@ -26,8 +26,12 @@ pub(crate) enum PromptOutcome {
 
 impl Prompt {
     pub(crate) fn new(forward: bool) -> Prompt {
+        Prompt::with_prefix(if forward { '/' } else { '?' })
+    }
+
+    pub(crate) fn with_prefix(prefix: char) -> Prompt {
         Prompt {
-            forward,
+            prefix,
             query: String::new(),
             cursor: 0,
             history_pos: None,
@@ -36,16 +40,12 @@ impl Prompt {
     }
 
     pub(crate) fn forward(&self) -> bool {
-        self.forward
+        self.prefix == '/'
     }
 
     pub(crate) fn status_label(&self) -> String {
         let mut label = String::new();
-        if self.forward {
-            label.push('/');
-        } else {
-            label.push('?');
-        }
+        label.push(self.prefix);
         label.push_str(&self.query);
         label
     }
@@ -137,6 +137,28 @@ impl Prompt {
                     PromptOutcome::Editing
                 } else {
                     PromptOutcome::Ignore
+                }
+            }
+            KeyCode::Left
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                if self.cursor == 0 {
+                    PromptOutcome::Ignore
+                } else {
+                    self.cursor = prev_char_boundary(&self.query, self.cursor);
+                    PromptOutcome::Editing
+                }
+            }
+            KeyCode::Right
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                if self.cursor >= self.query.len() {
+                    PromptOutcome::Ignore
+                } else {
+                    self.cursor = next_char_boundary(&self.query, self.cursor);
+                    PromptOutcome::Editing
                 }
             }
             KeyCode::Backspace => {
@@ -240,6 +262,16 @@ fn prev_char_boundary(s: &str, index: usize) -> usize {
         .take_while(|&i| i < index)
         .last()
         .unwrap_or(0)
+}
+
+fn next_char_boundary(s: &str, index: usize) -> usize {
+    if index >= s.len() {
+        return s.len();
+    }
+    match s[index..].chars().next() {
+        Some(c) => index + c.len_utf8(),
+        None => s.len(),
+    }
 }
 
 #[cfg(test)]

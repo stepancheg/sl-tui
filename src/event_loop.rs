@@ -23,6 +23,11 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::capture::CaptureSpec;
 use crate::capture::DIFF_VIEW_KINDS;
 use crate::capture::DiffViewKind;
+use crate::command::Command;
+use crate::command::CommandParse;
+use crate::command::CommandWidget;
+use crate::command::UNKNOWN_COMMAND_PREFIX;
+use crate::command::parse_command;
 use crate::diff::DiffOutput;
 use crate::diff::commit_description_lines;
 use crate::diff::file_list_description_rows;
@@ -101,6 +106,32 @@ enum HelpBack {
     Smartlog,
 }
 
+/// Where the `:` command line returns when closed or cancelled.
+#[derive(Clone, Copy)]
+enum CommandBack {
+    Output,
+    Files,
+    DiffSelect,
+    Smartlog,
+    Help(HelpBack),
+}
+
+impl CommandBack {
+    fn uses_help_renderer(self) -> bool {
+        !matches!(self, CommandBack::Output)
+    }
+
+    fn help_back(self) -> HelpBack {
+        match self {
+            CommandBack::Output => HelpBack::Output,
+            CommandBack::Files => HelpBack::Files,
+            CommandBack::DiffSelect => HelpBack::DiffSelect,
+            CommandBack::Smartlog => HelpBack::Smartlog,
+            CommandBack::Help(back) => back,
+        }
+    }
+}
+
 enum Mode {
     Output,
     /// Help page. q/h return to `back`.
@@ -114,6 +145,12 @@ enum Mode {
     /// Sapling smartlog (`t`).
     Smartlog,
     Prompt(Prompt),
+    /// Bottom `:` command line.
+    Command {
+        widget: CommandWidget,
+        back: CommandBack,
+        prev_label: Option<String>,
+    },
     /// Waiting for the option letter after `-`.
     Dash,
     /// Waiting for the mark name after `m` or `'`.
@@ -136,6 +173,10 @@ pub(crate) struct EventLoop {
     frames: FrameRenderer,
     search: Search,
     history: History,
+    command_history: Vec<String>,
+    /// Error message shown on the status bar until the next key press,
+    /// surviving background refreshes.
+    status_error: Option<String>,
     marks: Marks,
     mode: Mode,
     size: Size,
@@ -195,6 +236,8 @@ impl EventLoop {
             frames: FrameRenderer::new(),
             search: Search::new(),
             history,
+            command_history: Vec::new(),
+            status_error: None,
             marks: Marks::default(),
             mode: Mode::Output,
             size,
@@ -328,14 +371,8 @@ impl EventLoop {
         };
         self.renderer.update_size(self.size);
         self.help_renderer.update_size(self.size);
-        match self.mode {
-            Mode::Help { .. } | Mode::Files | Mode::DiffSelect | Mode::Smartlog => {
-                self.help_renderer.redraw(out, &mut self.frames)?;
-            }
-            _ => {
-                self.renderer.redraw(out, &mut self.frames)?;
-            }
-        }
+        self.frames.invalidate();
+        self.draw_active_renderer(out)?;
         Ok(())
     }
 
@@ -369,15 +406,29 @@ impl EventLoop {
         }
         self.search.reattach(self.renderer.lines(), anchor);
         self.search.apply_highlight(&mut self.renderer);
-        if !matches!(self.mode, Mode::Prompt(_) | Mode::Dash | Mode::Mark(_)) {
-            let label = status_after_output(
-                self.renderer.status_label(),
-                self.search.match_label(self.renderer.lines()),
-            );
+        if !matches!(
+            self.mode,
+            Mode::Prompt(_) | Mode::Command { .. } | Mode::Dash | Mode::Mark(_)
+        ) {
+            let label = if matches!(self.mode, Mode::Output) {
+                match &self.status_error {
+                    Some(msg) => Some(msg.clone()),
+                    None => status_after_output(
+                        self.renderer.status_label(),
+                        self.search.match_label(self.renderer.lines()),
+                    ),
+                }
+            } else {
+                status_after_output(
+                    self.renderer.status_label(),
+                    self.search.match_label(self.renderer.lines()),
+                )
+            };
             self.renderer.set_status_label(label);
         }
         match self.mode {
             Mode::Help { .. } | Mode::DiffSelect | Mode::Smartlog => {}
+            Mode::Command { back, .. } if back.uses_help_renderer() => {}
             // In-place refresh. `draw` skips the terminal write when the
             // visible list is unchanged, so a text selection survives.
             Mode::Files => self.paint_file_list(false, out)?,
@@ -413,12 +464,67 @@ impl EventLoop {
         }
     }
 
+    fn restore_status_label_for_mode(&mut self) {
+        match self.mode {
+            Mode::Output => {
+                let label = self.search.match_label(self.renderer.lines());
+                self.renderer.set_status_label(label);
+            }
+            Mode::Files => {
+                let hint = self.file_list_hint();
+                self.help_renderer
+                    .set_status_label(Some(String::from(hint)));
+            }
+            Mode::DiffSelect => {
+                self.help_renderer
+                    .set_status_label(Some(String::from("Enter: select")));
+            }
+            Mode::Smartlog => {
+                if let Some(view) = &self.smartlog {
+                    let hint = smartlog_enter_hint(view, self.smartlog_sel.as_ref(), self.tool);
+                    self.help_renderer.set_status_label(Some(hint));
+                }
+            }
+            Mode::Help { .. } => {
+                self.help_renderer.set_status_label(None);
+            }
+            Mode::Prompt(_) | Mode::Command { .. } | Mode::Dash | Mode::Mark(_) => {}
+        }
+    }
+
+    fn draw_active_renderer(&mut self, out: &mut io::Stdout) -> anyhow::Result<()> {
+        match self.mode {
+            Mode::Help { .. } | Mode::Files | Mode::DiffSelect | Mode::Smartlog => {
+                self.help_renderer.draw(out, &mut self.frames)?;
+            }
+            Mode::Command { back, .. } if back.uses_help_renderer() => {
+                self.help_renderer.draw(out, &mut self.frames)?;
+            }
+            _ => {
+                self.renderer.draw(out, &mut self.frames)?;
+            }
+        }
+        Ok(())
+    }
+
     fn on_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
-        match &self.mode {
+        let cleared_error = if key.kind == KeyEventKind::Press && self.status_error.is_some() {
+            mem::take(&mut self.status_error);
+            self.restore_status_label_for_mode();
+            if key.code == KeyCode::Esc {
+                self.draw_active_renderer(out)?;
+                return Ok(KeyResult::Continue);
+            }
+            true
+        } else {
+            false
+        };
+        let result = match &self.mode {
             Mode::Prompt(_) => {
                 self.on_prompt_key(key, out)?;
                 Ok(KeyResult::Continue)
             }
+            Mode::Command { .. } => self.on_command_key(key, out),
             Mode::Dash => self.on_dash_key(key, out),
             Mode::Mark(op) => {
                 let op = *op;
@@ -429,7 +535,11 @@ impl EventLoop {
             Mode::DiffSelect => self.on_diff_select_key(key, out),
             Mode::Smartlog => self.on_smartlog_key(key, out),
             Mode::Output => self.on_output_key(key, out),
+        }?;
+        if cleared_error && matches!(result, KeyResult::Continue) {
+            self.draw_active_renderer(out)?;
         }
+        Ok(result)
     }
 
     fn on_dash_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
@@ -457,33 +567,238 @@ impl EventLoop {
                 .case_mode()
                 .status(self.search.match_label(self.renderer.lines()).as_deref());
             self.renderer.set_status_label(Some(status));
-            self.renderer.redraw(out, &mut self.frames)?;
+            self.renderer.draw(out, &mut self.frames)?;
             return Ok(KeyResult::Continue);
         }
         // Unknown option or cancel: drop the `-` prompt.
         let label = self.search.match_label(self.renderer.lines());
         self.renderer.set_status_label(label);
-        self.renderer.redraw(out, &mut self.frames)?;
+        self.renderer.draw(out, &mut self.frames)?;
         Ok(KeyResult::Continue)
     }
 
     fn on_paste(&mut self, text: &str, out: &mut io::Stdout) -> anyhow::Result<()> {
-        let mut prompt = match mem::replace(&mut self.mode, Mode::Output) {
-            Mode::Prompt(prompt) => prompt,
+        match mem::replace(&mut self.mode, Mode::Output) {
+            Mode::Prompt(mut prompt) => {
+                if prompt.insert_pasted(text) {
+                    self.renderer
+                        .set_prompt_status(prompt.status_label(), prompt.caret_cols());
+                    self.mode = Mode::Prompt(prompt);
+                    self.renderer.draw(out, &mut self.frames)?;
+                } else {
+                    self.mode = Mode::Prompt(prompt);
+                }
+            }
+            Mode::Command {
+                mut widget,
+                back,
+                prev_label,
+            } => {
+                if widget.insert_pasted(text) {
+                    let label = widget.status_label();
+                    let caret = widget.caret_cols();
+                    self.mode = Mode::Command {
+                        widget,
+                        back,
+                        prev_label,
+                    };
+                    if back.uses_help_renderer() {
+                        self.help_renderer.set_prompt_status(label, caret);
+                        self.help_renderer.draw(out, &mut self.frames)?;
+                    } else {
+                        self.renderer.set_prompt_status(label, caret);
+                        self.renderer.draw(out, &mut self.frames)?;
+                    }
+                } else {
+                    self.mode = Mode::Command {
+                        widget,
+                        back,
+                        prev_label,
+                    };
+                }
+            }
             other => {
                 self.mode = other;
-                return Ok(());
             }
-        };
-        if prompt.insert_pasted(text) {
-            self.renderer
-                .set_prompt_status(prompt.status_label(), prompt.caret_cols());
-            self.mode = Mode::Prompt(prompt);
-            self.renderer.draw(out, &mut self.frames)?;
-        } else {
-            self.mode = Mode::Prompt(prompt);
         }
         Ok(())
+    }
+
+    fn open_help(&mut self, back: HelpBack, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+        self.mode = Mode::Help { back };
+        self.help_renderer.set_lines(help_lines());
+        self.help_renderer.set_status_label(None);
+        self.help_renderer.set_status_mode(None);
+        self.help_renderer.scroll_top();
+        self.help_renderer.draw(out, &mut self.frames)?;
+        Ok(KeyResult::Continue)
+    }
+
+    fn begin_command(
+        &mut self,
+        back: CommandBack,
+        out: &mut io::Stdout,
+    ) -> anyhow::Result<KeyResult> {
+        let widget = CommandWidget::new();
+        let label = widget.status_label();
+        let caret = widget.caret_cols();
+        let prev_label = if back.uses_help_renderer() {
+            let prev = self.help_renderer.status_label().map(str::to_owned);
+            self.help_renderer.set_prompt_status(label, caret);
+            self.help_renderer.draw(out, &mut self.frames)?;
+            prev
+        } else {
+            let prev = self.renderer.status_label().map(str::to_owned);
+            self.renderer.set_prompt_status(label, caret);
+            self.renderer.draw(out, &mut self.frames)?;
+            prev
+        };
+        self.mode = Mode::Command {
+            widget,
+            back,
+            prev_label,
+        };
+        Ok(KeyResult::Continue)
+    }
+
+    fn record_command_history(&mut self, input: &str) {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.command_history.last().map(String::as_str) != Some(trimmed) {
+            self.command_history.push(trimmed.to_owned());
+        }
+    }
+
+    fn restore_after_command(
+        &mut self,
+        back: CommandBack,
+        prev_label: Option<String>,
+        status_override: Option<String>,
+        out: &mut io::Stdout,
+    ) -> anyhow::Result<KeyResult> {
+        match back {
+            CommandBack::Output => {
+                self.mode = Mode::Output;
+                let label = match status_override {
+                    Some(msg) => Some(msg),
+                    None => self.search.match_label(self.renderer.lines()),
+                };
+                self.renderer.set_status_label(label);
+                self.renderer.draw(out, &mut self.frames)?;
+            }
+            CommandBack::Files => {
+                self.mode = Mode::Files;
+                let label = match status_override {
+                    Some(msg) => Some(msg),
+                    None => prev_label,
+                };
+                self.help_renderer.set_status_label(label);
+                self.help_renderer.draw(out, &mut self.frames)?;
+            }
+            CommandBack::DiffSelect => {
+                self.mode = Mode::DiffSelect;
+                let label = match status_override {
+                    Some(msg) => Some(msg),
+                    None => prev_label,
+                };
+                self.help_renderer.set_status_label(label);
+                self.help_renderer.draw(out, &mut self.frames)?;
+            }
+            CommandBack::Smartlog => {
+                self.mode = Mode::Smartlog;
+                let label = match status_override {
+                    Some(msg) => Some(msg),
+                    None => prev_label,
+                };
+                self.help_renderer.set_status_label(label);
+                self.help_renderer.draw(out, &mut self.frames)?;
+            }
+            CommandBack::Help(help_back) => {
+                self.mode = Mode::Help { back: help_back };
+                let label = match status_override {
+                    Some(msg) => Some(msg),
+                    None => prev_label,
+                };
+                self.help_renderer.set_status_label(label);
+                self.help_renderer.draw(out, &mut self.frames)?;
+            }
+        }
+        Ok(KeyResult::Continue)
+    }
+
+    fn on_command_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+        let (mut widget, back, prev_label) = match mem::replace(&mut self.mode, Mode::Output) {
+            Mode::Command {
+                widget,
+                back,
+                prev_label,
+            } => (widget, back, prev_label),
+            other => {
+                self.mode = other;
+                return Ok(KeyResult::Continue);
+            }
+        };
+        if key.kind != KeyEventKind::Press {
+            self.mode = Mode::Command {
+                widget,
+                back,
+                prev_label,
+            };
+            return Ok(KeyResult::Continue);
+        }
+        match widget.on_key(&key, &self.command_history) {
+            PromptOutcome::Editing => {
+                let label = widget.status_label();
+                let caret = widget.caret_cols();
+                self.mode = Mode::Command {
+                    widget,
+                    back,
+                    prev_label,
+                };
+                if back.uses_help_renderer() {
+                    self.help_renderer.set_prompt_status(label, caret);
+                    self.help_renderer.draw(out, &mut self.frames)?;
+                } else {
+                    self.renderer.set_prompt_status(label, caret);
+                    self.renderer.draw(out, &mut self.frames)?;
+                }
+                Ok(KeyResult::Continue)
+            }
+            PromptOutcome::Redraw => {
+                self.mode = Mode::Command {
+                    widget,
+                    back,
+                    prev_label,
+                };
+                self.frames.invalidate();
+                self.draw_active_renderer(out)?;
+                Ok(KeyResult::Continue)
+            }
+            PromptOutcome::Ignore => {
+                self.mode = Mode::Command {
+                    widget,
+                    back,
+                    prev_label,
+                };
+                Ok(KeyResult::Continue)
+            }
+            PromptOutcome::Cancel => self.restore_after_command(back, prev_label, None, out),
+            PromptOutcome::Submit => {
+                let input = widget.take_input();
+                self.record_command_history(&input);
+                match parse_command(&input) {
+                    CommandParse::Empty => self.restore_after_command(back, prev_label, None, out),
+                    CommandParse::Command(Command::Help) => self.open_help(back.help_back(), out),
+                    CommandParse::Unknown(name) => {
+                        let msg = format!("{UNKNOWN_COMMAND_PREFIX}{name}");
+                        self.status_error = Some(msg.clone());
+                        self.restore_after_command(back, prev_label, Some(msg), out)
+                    }
+                }
+            }
+        }
     }
 
     fn on_prompt_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<()> {
@@ -503,7 +818,8 @@ impl EventLoop {
             }
             PromptOutcome::Redraw => {
                 self.mode = Mode::Prompt(prompt);
-                self.renderer.redraw(out, &mut self.frames)?;
+                self.frames.invalidate();
+                self.renderer.draw(out, &mut self.frames)?;
             }
             PromptOutcome::Ignore => {
                 self.mode = Mode::Prompt(prompt);
@@ -511,7 +827,7 @@ impl EventLoop {
             PromptOutcome::Cancel => {
                 let label = self.search.match_label(self.renderer.lines());
                 self.renderer.set_status_label(label);
-                self.renderer.redraw(out, &mut self.frames)?;
+                self.renderer.draw(out, &mut self.frames)?;
             }
             PromptOutcome::Submit => {
                 let forward = prompt.forward();
@@ -546,7 +862,7 @@ impl EventLoop {
         self.mode = Mode::Mark(op);
         self.renderer
             .set_status_label(Some(op.prompt_label().to_owned()));
-        self.renderer.redraw(out, &mut self.frames)?;
+        self.renderer.draw(out, &mut self.frames)?;
         Ok(KeyResult::Continue)
     }
 
@@ -567,7 +883,7 @@ impl EventLoop {
             _ => {
                 let label = self.search.match_label(self.renderer.lines());
                 self.renderer.set_status_label(label);
-                self.renderer.redraw(out, &mut self.frames)?;
+                self.renderer.draw(out, &mut self.frames)?;
                 return Ok(KeyResult::Continue);
             }
         };
@@ -576,19 +892,19 @@ impl EventLoop {
                 self.marks.rows.insert(name, self.renderer.top_pos());
                 let label = self.search.match_label(self.renderer.lines());
                 self.renderer.set_status_label(label);
-                self.renderer.redraw(out, &mut self.frames)?;
+                self.renderer.draw(out, &mut self.frames)?;
             }
             MarkOp::Goto => {
                 let Some(pos) = self.marks.rows.get(&name).copied() else {
                     self.renderer.set_status_label(Some(NOT_SET.to_owned()));
-                    self.renderer.redraw(out, &mut self.frames)?;
+                    self.renderer.draw(out, &mut self.frames)?;
                     return Ok(KeyResult::Continue);
                 };
                 self.search.clear_match();
                 self.search.apply_highlight(&mut self.renderer);
                 self.renderer.set_status_label(None);
                 self.renderer.scroll_to_pos(pos);
-                self.renderer.redraw(out, &mut self.frames)?;
+                self.renderer.draw(out, &mut self.frames)?;
             }
         }
         Ok(KeyResult::Continue)
@@ -610,7 +926,7 @@ impl EventLoop {
 
     fn close_file_list(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
         self.mode = Mode::Output;
-        self.renderer.redraw(out, &mut self.frames)?;
+        self.renderer.draw(out, &mut self.frames)?;
         Ok(KeyResult::Continue)
     }
 
@@ -637,7 +953,7 @@ impl EventLoop {
             }
             HelpBack::Output => {
                 self.mode = Mode::Output;
-                self.renderer.redraw(out, &mut self.frames)?;
+                self.renderer.draw(out, &mut self.frames)?;
             }
         }
         Ok(())
@@ -659,7 +975,7 @@ impl EventLoop {
             self.renderer.set_status_label(None);
         }
         self.mode = Mode::Output;
-        self.renderer.redraw(out, &mut self.frames)?;
+        self.renderer.draw(out, &mut self.frames)?;
         Ok(KeyResult::Continue)
     }
 
@@ -692,6 +1008,15 @@ impl EventLoop {
         self.paint_file_list_with_scroll(force, FileListScroll::EnsureSelected, out)
     }
 
+    fn file_list_hint(&self) -> &'static str {
+        let files_len = self.output.files().len();
+        if self.file_list_index >= files_len && !self.output.untracked().is_empty() {
+            "untracked"
+        } else {
+            "Enter: go to file"
+        }
+    }
+
     fn paint_file_list_with_scroll(
         &mut self,
         force: bool,
@@ -715,14 +1040,10 @@ impl EventLoop {
             self.size.width,
             &description,
         );
-        let hint = if self.file_list_index >= files.len() {
-            if !untracked.is_empty() {
-                "untracked"
-            } else {
-                "Enter: go to file"
-            }
-        } else {
-            "Enter: go to file"
+        let default_hint = self.file_list_hint();
+        let hint = match &self.status_error {
+            Some(msg) => msg.as_str(),
+            None => default_hint,
         };
         let mode = self.spec.lock().unwrap().status_mode_text();
         let same_lines = self.help_renderer.lines() == lines.as_slice();
@@ -751,11 +1072,7 @@ impl EventLoop {
                 self.help_renderer.scroll_bottom();
             }
         }
-        if force {
-            self.help_renderer.redraw(out, &mut self.frames)?;
-        } else {
-            self.help_renderer.draw(out, &mut self.frames)?;
-        }
+        self.help_renderer.draw(out, &mut self.frames)?;
         Ok(())
     }
 
@@ -837,18 +1154,8 @@ impl EventLoop {
             KeyAction::Quit => Ok(KeyResult::Quit),
             KeyAction::FileList => self.open_selected_file(out),
             KeyAction::DismissMessage => self.close_file_list(out),
-            KeyAction::Help => {
-                // Leave the list and show help. Closing help returns here.
-                self.mode = Mode::Help {
-                    back: HelpBack::Files,
-                };
-                self.help_renderer.set_lines(help_lines());
-                self.help_renderer.set_status_label(None);
-                self.help_renderer.set_status_mode(None);
-                self.help_renderer.scroll_top();
-                self.help_renderer.redraw(out, &mut self.frames)?;
-                Ok(KeyResult::Continue)
-            }
+            KeyAction::Help => self.open_help(HelpBack::Files, out),
+            KeyAction::Command => self.begin_command(CommandBack::Files, out),
             KeyAction::Refresh => Ok(KeyResult::Refresh),
             KeyAction::ContextLess | KeyAction::ContextMore => {
                 // Apply on the diff underneath; stay in the list. The
@@ -862,7 +1169,8 @@ impl EventLoop {
                 Ok(result)
             }
             KeyAction::Redraw => {
-                self.help_renderer.redraw(out, &mut self.frames)?;
+                self.frames.invalidate();
+                self.help_renderer.draw(out, &mut self.frames)?;
                 Ok(KeyResult::Continue)
             }
             KeyAction::ScrollViewDown => {
@@ -900,9 +1208,10 @@ impl EventLoop {
 
     fn open_diff_select(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
         if self.tool.is_none() {
-            self.renderer
-                .set_status_label(Some(String::from("not an sl or git repository")));
-            self.renderer.redraw(out, &mut self.frames)?;
+            let msg = String::from("not an sl or git repository");
+            self.status_error = Some(msg.clone());
+            self.renderer.set_status_label(Some(msg));
+            self.renderer.draw(out, &mut self.frames)?;
             return Ok(KeyResult::Continue);
         }
         let current = self.spec.lock().unwrap().view_kind();
@@ -921,7 +1230,7 @@ impl EventLoop {
 
     fn close_diff_select(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
         self.mode = Mode::Output;
-        self.renderer.redraw(out, &mut self.frames)?;
+        self.renderer.draw(out, &mut self.frames)?;
         Ok(KeyResult::Continue)
     }
 
@@ -932,7 +1241,10 @@ impl EventLoop {
             current,
             self.help_renderer.terminal_bg(),
         );
-        let hint = "Enter: select";
+        let hint = match &self.status_error {
+            Some(msg) => msg.as_str(),
+            None => "Enter: select",
+        };
         if !force {
             let same_lines = self.help_renderer.lines() == lines.as_slice();
             let same_label = self.help_renderer.status_label() == Some(hint);
@@ -950,11 +1262,7 @@ impl EventLoop {
             .set_status_label(Some(String::from(hint)));
         self.help_renderer.set_status_mode(None);
         self.help_renderer.ensure_line_visible(self.diff_mode_index);
-        if force {
-            self.help_renderer.redraw(out, &mut self.frames)?;
-        } else {
-            self.help_renderer.draw(out, &mut self.frames)?;
-        }
+        self.help_renderer.draw(out, &mut self.frames)?;
         Ok(())
     }
 
@@ -991,7 +1299,7 @@ impl EventLoop {
         self.search.apply_highlight(&mut self.renderer);
         self.renderer.scroll_top();
         self.renderer.set_status_label(None);
-        self.renderer.redraw(out, &mut self.frames)?;
+        self.renderer.draw(out, &mut self.frames)?;
         Ok(KeyResult::Refresh)
     }
 
@@ -1014,17 +1322,8 @@ impl EventLoop {
         match action {
             KeyAction::Quit => Ok(KeyResult::Quit),
             KeyAction::DiffMode | KeyAction::DismissMessage => self.close_diff_select(out),
-            KeyAction::Help => {
-                self.mode = Mode::Help {
-                    back: HelpBack::DiffSelect,
-                };
-                self.help_renderer.set_lines(help_lines());
-                self.help_renderer.set_status_label(None);
-                self.help_renderer.set_status_mode(None);
-                self.help_renderer.scroll_top();
-                self.help_renderer.redraw(out, &mut self.frames)?;
-                Ok(KeyResult::Continue)
-            }
+            KeyAction::Help => self.open_help(HelpBack::DiffSelect, out),
+            KeyAction::Command => self.begin_command(CommandBack::DiffSelect, out),
             KeyAction::Refresh => Ok(KeyResult::Refresh),
             KeyAction::ContextLess | KeyAction::ContextMore => {
                 let result = self.change_context(action, out)?;
@@ -1061,7 +1360,8 @@ impl EventLoop {
                 Ok(KeyResult::Continue)
             }
             KeyAction::Redraw => {
-                self.help_renderer.redraw(out, &mut self.frames)?;
+                self.frames.invalidate();
+                self.help_renderer.draw(out, &mut self.frames)?;
                 Ok(KeyResult::Continue)
             }
             KeyAction::ScrollViewDown => {
@@ -1249,12 +1549,13 @@ impl EventLoop {
         };
         if self.tool != Some(DiffTool::Sl) {
             let msg = String::from("smartlog requires sl");
+            self.status_error = Some(msg.clone());
             if from_files {
                 self.help_renderer.set_status_label(Some(msg));
-                self.help_renderer.redraw(out, &mut self.frames)?;
+                self.help_renderer.draw(out, &mut self.frames)?;
             } else {
                 self.renderer.set_status_label(Some(msg));
-                self.renderer.redraw(out, &mut self.frames)?;
+                self.renderer.draw(out, &mut self.frames)?;
             }
             return Ok(KeyResult::Continue);
         }
@@ -1276,19 +1577,20 @@ impl EventLoop {
                     {
                         let row = commit_header_row(view, index);
                         self.help_renderer.scroll_to_line(row);
-                        self.help_renderer.redraw(out, &mut self.frames)?;
+                        self.help_renderer.draw(out, &mut self.frames)?;
                     }
                 }
                 Ok(KeyResult::Continue)
             }
             Err(err) => {
                 let msg = format!("smartlog: {err}");
+                self.status_error = Some(msg.clone());
                 if from_files {
                     self.help_renderer.set_status_label(Some(msg));
-                    self.help_renderer.redraw(out, &mut self.frames)?;
+                    self.help_renderer.draw(out, &mut self.frames)?;
                 } else {
                     self.renderer.set_status_label(Some(msg));
-                    self.renderer.redraw(out, &mut self.frames)?;
+                    self.renderer.draw(out, &mut self.frames)?;
                 }
                 Ok(KeyResult::Continue)
             }
@@ -1303,7 +1605,7 @@ impl EventLoop {
             self.paint_file_list(true, out)?;
         } else {
             self.mode = Mode::Output;
-            self.renderer.redraw(out, &mut self.frames)?;
+            self.renderer.draw(out, &mut self.frames)?;
         }
         Ok(KeyResult::Continue)
     }
@@ -1329,7 +1631,10 @@ impl EventLoop {
             self.help_renderer.terminal_bg(),
             self.size.width,
         );
-        let hint = smartlog_enter_hint(view, self.smartlog_sel.as_ref(), self.tool);
+        let hint = match &self.status_error {
+            Some(msg) => msg.clone(),
+            None => smartlog_enter_hint(view, self.smartlog_sel.as_ref(), self.tool),
+        };
         let same_lines = self.help_renderer.lines() == lines.as_slice();
         let same_label = self.help_renderer.status_label() == Some(hint.as_str());
         let same_mode = self.help_renderer.status_mode() == Some("(R)");
@@ -1369,11 +1674,7 @@ impl EventLoop {
                 }
             }
         }
-        if force {
-            self.help_renderer.redraw(out, &mut self.frames)?;
-        } else {
-            self.help_renderer.draw(out, &mut self.frames)?;
-        }
+        self.help_renderer.draw(out, &mut self.frames)?;
         Ok(())
     }
 
@@ -1461,7 +1762,7 @@ impl EventLoop {
         self.search.apply_highlight(&mut self.renderer);
         self.renderer.scroll_top();
         self.renderer.set_status_label(None);
-        self.renderer.redraw(out, &mut self.frames)?;
+        self.renderer.draw(out, &mut self.frames)?;
         Ok(KeyResult::Refresh)
     }
 
@@ -1499,17 +1800,8 @@ impl EventLoop {
         match action {
             KeyAction::Quit => Ok(KeyResult::Quit),
             KeyAction::Smartlog | KeyAction::DismissMessage => self.close_smartlog(out),
-            KeyAction::Help => {
-                self.mode = Mode::Help {
-                    back: HelpBack::Smartlog,
-                };
-                self.help_renderer.set_lines(help_lines());
-                self.help_renderer.set_status_label(None);
-                self.help_renderer.set_status_mode(None);
-                self.help_renderer.scroll_top();
-                self.help_renderer.redraw(out, &mut self.frames)?;
-                Ok(KeyResult::Continue)
-            }
+            KeyAction::Help => self.open_help(HelpBack::Smartlog, out),
+            KeyAction::Command => self.begin_command(CommandBack::Smartlog, out),
             KeyAction::Refresh => {
                 // Re-query the tree.
                 self.open_smartlog(out)
@@ -1591,7 +1883,8 @@ impl EventLoop {
                 Ok(KeyResult::Continue)
             }
             KeyAction::Redraw => {
-                self.help_renderer.redraw(out, &mut self.frames)?;
+                self.frames.invalidate();
+                self.help_renderer.draw(out, &mut self.frames)?;
                 Ok(KeyResult::Continue)
             }
             KeyAction::ScrollViewDown => {
@@ -1627,7 +1920,7 @@ impl EventLoop {
         self.context.store(next, Ordering::SeqCst);
         self.renderer
             .set_status_label(Some(format!("context {next}")));
-        self.renderer.redraw(out, &mut self.frames)?;
+        self.renderer.draw(out, &mut self.frames)?;
         if next == current {
             Ok(KeyResult::Continue)
         } else {
@@ -1643,6 +1936,13 @@ impl EventLoop {
             KeyAction::Quit | KeyAction::Help => {
                 self.close_help(out)?;
                 Ok(KeyResult::Continue)
+            }
+            KeyAction::Command => {
+                let back = match self.mode {
+                    Mode::Help { back } => back,
+                    _ => HelpBack::Output,
+                };
+                self.begin_command(CommandBack::Help(back), out)
             }
             KeyAction::DismissMessage => {
                 let Some(status) = self.renderer.status_label() else {
@@ -1720,7 +2020,7 @@ impl EventLoop {
             KeyAction::Dash => {
                 self.mode = Mode::Dash;
                 self.renderer.set_status_label(Some("-".to_owned()));
-                self.renderer.redraw(out, &mut self.frames)?;
+                self.renderer.draw(out, &mut self.frames)?;
                 Ok(KeyResult::Continue)
             }
             KeyAction::DismissMessage => {
@@ -1732,20 +2032,12 @@ impl EventLoop {
                 }
                 let label = self.search.match_label(self.renderer.lines());
                 self.renderer.set_status_label(label);
-                self.renderer.redraw(out, &mut self.frames)?;
+                self.renderer.draw(out, &mut self.frames)?;
                 Ok(KeyResult::Continue)
             }
             KeyAction::Quit => Ok(KeyResult::Quit),
-            KeyAction::Help => {
-                self.mode = Mode::Help {
-                    back: HelpBack::Output,
-                };
-                self.help_renderer.set_lines(help_lines());
-                self.help_renderer.set_status_mode(None);
-                self.help_renderer.scroll_top();
-                self.help_renderer.redraw(out, &mut self.frames)?;
-                Ok(KeyResult::Continue)
-            }
+            KeyAction::Help => self.open_help(HelpBack::Output, out),
+            KeyAction::Command => self.begin_command(CommandBack::Output, out),
             KeyAction::Refresh => Ok(KeyResult::Refresh),
             KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action, out),
             KeyAction::FileList => self.open_file_list(out),
@@ -1827,7 +2119,7 @@ fn show_search_outcome(
             renderer.set_status_label(Some(INVALID_PATTERN.to_owned()));
         }
     }
-    renderer.redraw(out, frames)?;
+    renderer.draw(out, frames)?;
     Ok(())
 }
 
@@ -1925,7 +2217,8 @@ fn apply_view_action(
             view.draw(out, frames)?;
         }
         KeyAction::Redraw => {
-            view.redraw(out, frames)?;
+            frames.invalidate();
+            view.draw(out, frames)?;
         }
         KeyAction::ScrollTop => {
             view.scroll_top();
@@ -1945,6 +2238,7 @@ fn apply_view_action(
         }
         KeyAction::Quit
         | KeyAction::Help
+        | KeyAction::Command
         | KeyAction::DismissMessage
         | KeyAction::Dash
         | KeyAction::Refresh
@@ -1967,6 +2261,7 @@ fn apply_view_action(
 enum KeyAction {
     Quit,
     Help,
+    Command,
     DismissMessage,
     Dash,
     Refresh,
@@ -2030,6 +2325,7 @@ fn is_dismissable_status(status: &str) -> bool {
         || status == INVALID_PATTERN
         || status == NOT_SET
         || status.starts_with("context ")
+        || status.starts_with(UNKNOWN_COMMAND_PREFIX)
         || is_case_mode_status(status)
 }
 
@@ -2063,6 +2359,12 @@ fn key_action(key: &KeyEvent) -> Option<KeyAction> {
         KeyCode::Char('-') => Some(KeyAction::Dash),
         KeyCode::Char('q') => Some(KeyAction::Quit),
         KeyCode::Char('h') => Some(KeyAction::Help),
+        KeyCode::Char(':')
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            Some(KeyAction::Command)
+        }
         KeyCode::Char('r') => Some(KeyAction::Refresh),
         KeyCode::Char('/') => Some(KeyAction::SearchForward),
         KeyCode::Char('?') => Some(KeyAction::SearchBackward),
@@ -2204,12 +2506,19 @@ fn file_list_nav(
 
 #[cfg(test)]
 mod tests {
+    use crossterm::event::KeyCode;
+    use crossterm::event::KeyEvent;
+    use crossterm::event::KeyEventKind;
+    use crossterm::event::KeyEventState;
+    use crossterm::event::KeyModifiers;
+
     use crate::capture::DiffViewKind;
     use crate::event_loop::FileListNav;
     use crate::event_loop::FileListScroll;
     use crate::event_loop::KeyAction;
     use crate::event_loop::diff_mode_lines;
     use crate::event_loop::file_list_nav;
+    use crate::event_loop::key_action;
     use crate::event_loop::smartlog_enter_hint;
     use crate::event_loop::smartlog_top_for_offset;
     use crate::repo::digest::CommitDigest;
@@ -2342,5 +2651,16 @@ mod tests {
             }),
             file_list_nav(KeyAction::ScrollBottom, 0, 7, 10, true)
         );
+    }
+
+    #[test]
+    fn test_colon_maps_to_command_action() {
+        let key = KeyEvent {
+            code: KeyCode::Char(':'),
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        };
+        assert_eq!(true, matches!(key_action(&key), Some(KeyAction::Command)));
     }
 }

@@ -26,6 +26,11 @@ impl FrameRenderer {
         FrameRenderer { prev: None }
     }
 
+    /// Drop the cached frame so the next render performs a full clear and repaint.
+    pub(crate) fn invalidate(&mut self) {
+        self.prev = None;
+    }
+
     pub(crate) fn render(&mut self, out: &mut impl Write, frame: Frame) -> io::Result<()> {
         match &self.prev {
             Some(prev) if *prev == frame => {
@@ -980,5 +985,22 @@ mod tests {
 
         assert_eq!(false, has_clear_all(&out));
         assert_eq!("a\nstatus", parser.screen().contents());
+    }
+
+    #[test]
+    fn test_invalidate_forces_full_repaint() {
+        let mut renderer = FrameRenderer::new();
+        let mut parser = vt_parser(2, 10);
+        let frame = Frame {
+            size: size(10, 2),
+            rows: vec![plain_row("same")],
+            cursor: FrameCursor::Hidden,
+        };
+
+        render_into(&mut renderer, &mut parser, frame.clone());
+        renderer.invalidate();
+        let out = render_into(&mut renderer, &mut parser, frame);
+        assert_eq!(true, has_clear_all(&out));
+        assert_eq!("same", parser.screen().contents());
     }
 }

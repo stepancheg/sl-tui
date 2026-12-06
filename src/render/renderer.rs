@@ -601,16 +601,6 @@ impl Renderer {
         frames.render(out, frame)
     }
 
-    pub(crate) fn redraw(
-        &mut self,
-        out: &mut impl Write,
-        frames: &mut FrameRenderer,
-    ) -> io::Result<()> {
-        // A full frame goes through the same presenter. It skips the
-        // write when that frame is already on screen.
-        self.draw(out, frames)
-    }
-
     fn compose_frame(&self) -> Frame {
         let size = self.size;
         let total = self.lines.total();
@@ -632,7 +622,7 @@ impl Renderer {
         } else {
             size.width.0.saturating_sub(right_cols).saturating_sub(1)
         };
-        // Cursor only for an editable prompt (`/?`), which sets a caret.
+        // Cursor only for an editable prompt (`/` / `?` / `:`), which sets a caret.
         let show_cursor = self.status_caret.is_some();
         let (label, caret) = match &self.status_label {
             Some(label) => {
@@ -652,7 +642,7 @@ impl Renderer {
             while rows.len() < body_height {
                 rows.push(FrameRow::empty());
             }
-            rows.push(status_bar_row(self.terminal_bg, size.width, &label, &right));
+            rows.push(bottom_bar_row(self.terminal_bg, size.width, &label, &right));
         }
         let cursor = frame_cursor_at(size, caret, show_cursor);
         Frame { size, rows, cursor }
@@ -1083,34 +1073,36 @@ fn join_status_parts(mode: &str, note: &str, ruler: &str) -> String {
     s
 }
 
-fn status_bar_row(terminal_bg: TerminalBg, width: Width, label: &str, ruler: &str) -> FrameRow {
+/// Bottom bar row: left-aligned status message or active prompt (`/` / `?` / `:`),
+/// right-aligned status cluster (mode, untracked note, and ruler).
+fn bottom_bar_row(terminal_bg: TerminalBg, width: Width, left: &str, right: &str) -> FrameRow {
     if width == 0 {
         return FrameRow::empty();
     }
     let mut text = String::new();
-    let ruler_cols = cmp::min(display_width(ruler).0, width.0);
-    let ruler = if display_width(ruler).0 > width.0 {
-        take_prefix_cols(ruler, width)
+    let right_cols = cmp::min(display_width(right).0, width.0);
+    let right = if display_width(right).0 > width.0 {
+        take_prefix_cols(right, width)
     } else {
-        ruler.to_owned()
+        right.to_owned()
     };
-    let label_cols = display_width(label).0;
+    let left_cols = display_width(left).0;
     let mut cols = Width(0);
-    if label_cols + ruler_cols <= width.0 {
-        text.push_str(label);
-        cols += Width(label_cols);
-    } else if ruler_cols < width.0 {
-        let room = width.0 - ruler_cols - 1;
-        let fitted = take_prefix_cols(label, Width(room));
+    if left_cols + right_cols <= width.0 {
+        text.push_str(left);
+        cols += Width(left_cols);
+    } else if right_cols < width.0 {
+        let room = width.0 - right_cols - 1;
+        let fitted = take_prefix_cols(left, Width(room));
         text.push_str(&fitted);
         cols += display_width(&fitted);
     }
-    let pad_until = Width(width.0.saturating_sub(ruler_cols));
+    let pad_until = Width(width.0.saturating_sub(right_cols));
     while cols < pad_until {
         text.push(' ');
         cols += Width(1);
     }
-    text.push_str(&ruler);
+    text.push_str(&right);
     let mut style = Style::plain();
     style.bg = Some(terminal_bg.row_highlight());
     let mut pieces = Vec::new();
@@ -1896,7 +1888,8 @@ mod tests {
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
         buf.clear();
-        renderer.redraw(&mut buf, &mut prev).unwrap();
+        prev.invalidate();
+        renderer.draw(&mut buf, &mut prev).unwrap();
         assert_eq!(false, buf.is_empty());
     }
 

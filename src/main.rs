@@ -1,4 +1,5 @@
 mod capture;
+mod command;
 mod diff;
 mod event_loop;
 mod help;
