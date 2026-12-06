@@ -1,3 +1,4 @@
+use std::cmp;
 use std::collections::HashMap;
 use std::future;
 use std::io;
@@ -661,12 +662,6 @@ impl EventLoop {
         Ok(KeyResult::Continue)
     }
 
-    fn draw_file_list(&mut self, out: &mut io::Stdout) -> anyhow::Result<()> {
-        // Selection moved, or the list is already on screen: repaint
-        // only if the frame actually changed.
-        self.paint_file_list(false, out)
-    }
-
     /// Commit message for the stat page, only in `-c` / show-commit mode.
     fn stat_commit_description(&self) -> Vec<String> {
         let commit_mode = match self.spec.lock() {
@@ -679,6 +674,12 @@ impl EventLoop {
         commit_description_lines(&self.output.preamble_lines())
     }
 
+    fn file_list_selected_below_viewport(&self) -> bool {
+        let description = self.stat_commit_description();
+        let row = file_list_description_rows(&description).saturating_add(self.file_list_index);
+        row > self.help_renderer.bottom_line_index()
+    }
+
     /// Build the stat page and paint it.
     ///
     /// `force` must be set when the diff (or another view) was just
@@ -687,6 +688,15 @@ impl EventLoop {
     /// A refresh of an unchanged list does not write anything, so the
     /// terminal text selection is kept.
     fn paint_file_list(&mut self, force: bool, out: &mut io::Stdout) -> anyhow::Result<()> {
+        self.paint_file_list_with_scroll(force, FileListScroll::EnsureSelected, out)
+    }
+
+    fn paint_file_list_with_scroll(
+        &mut self,
+        force: bool,
+        scroll: FileListScroll,
+        out: &mut io::Stdout,
+    ) -> anyhow::Result<()> {
         let files = self.output.files();
         let untracked = self.output.untracked();
         let n = files.len().saturating_add(untracked.len());
@@ -714,24 +724,32 @@ impl EventLoop {
             "Enter: go to file"
         };
         let mode = self.spec.lock().unwrap().status_mode_text();
-        if !force {
-            let same_lines = self.help_renderer.lines() == lines.as_slice();
-            let same_label = self.help_renderer.status_label() == Some(hint);
-            let same_mode = self.help_renderer.status_mode() == Some(mode.as_str());
-            if same_lines {
-                if same_label {
-                    if same_mode {
-                        return Ok(());
-                    }
-                }
+        let same_lines = self.help_renderer.lines() == lines.as_slice();
+        let same_label = self.help_renderer.status_label() == Some(hint);
+        let same_mode = self.help_renderer.status_mode() == Some(mode.as_str());
+        let content_unchanged = same_lines && same_label && same_mode;
+        if !force && content_unchanged && scroll == FileListScroll::EnsureSelected {
+            return Ok(());
+        }
+        if force || !content_unchanged {
+            self.help_renderer.set_lines(lines);
+            self.help_renderer
+                .set_status_label(Some(String::from(hint)));
+            self.help_renderer.set_status_mode(Some(mode));
+        }
+        match scroll {
+            FileListScroll::EnsureSelected => {
+                let row =
+                    file_list_description_rows(&description).saturating_add(self.file_list_index);
+                self.help_renderer.ensure_line_visible(row);
+            }
+            FileListScroll::Top => {
+                self.help_renderer.scroll_top();
+            }
+            FileListScroll::Bottom => {
+                self.help_renderer.scroll_bottom();
             }
         }
-        self.help_renderer.set_lines(lines);
-        self.help_renderer
-            .set_status_label(Some(String::from(hint)));
-        self.help_renderer.set_status_mode(Some(mode));
-        let row = file_list_description_rows(&description).saturating_add(self.file_list_index);
-        self.help_renderer.ensure_line_visible(row);
         if force {
             self.help_renderer.redraw(out, &mut self.frames)?;
         } else {
@@ -757,14 +775,42 @@ impl EventLoop {
         }
     }
 
-    fn move_file_selection(&mut self, target: usize, out: &mut io::Stdout) -> anyhow::Result<()> {
-        let n = self.output.stat_row_count();
-        if n == 0 {
-            self.file_list_index = 0;
-        } else {
-            self.file_list_index = target.min(n - 1);
+    fn apply_file_list_nav(
+        &mut self,
+        nav: FileListNav,
+        out: &mut io::Stdout,
+    ) -> anyhow::Result<()> {
+        match nav {
+            FileListNav::Select { index, scroll } => {
+                let n = self.output.stat_row_count();
+                if n == 0 {
+                    self.file_list_index = 0;
+                } else {
+                    self.file_list_index = cmp::min(index, n - 1);
+                }
+                self.paint_file_list_with_scroll(false, scroll, out)
+            }
+            FileListNav::ScrollViewUp => {
+                self.help_renderer.scroll_up();
+                self.help_renderer.draw(out, &mut self.frames)?;
+                Ok(())
+            }
+            FileListNav::ScrollViewDown => {
+                self.help_renderer.scroll_down();
+                self.help_renderer.draw(out, &mut self.frames)?;
+                Ok(())
+            }
+            FileListNav::ScrollViewPageUp => {
+                self.help_renderer.scroll_page_up();
+                self.help_renderer.draw(out, &mut self.frames)?;
+                Ok(())
+            }
+            FileListNav::ScrollViewPageDown => {
+                self.help_renderer.scroll_page_down();
+                self.help_renderer.draw(out, &mut self.frames)?;
+                Ok(())
+            }
         }
-        self.draw_file_list(out)
     }
 
     fn on_files_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
@@ -781,6 +827,11 @@ impl EventLoop {
         };
         let n = self.output.stat_row_count();
         let page = list_page_size(self.size);
+        let selected_below = self.file_list_selected_below_viewport();
+        if let Some(nav) = file_list_nav(action, self.file_list_index, n, page, selected_below) {
+            self.apply_file_list_nav(nav, out)?;
+            return Ok(KeyResult::Continue);
+        }
         match action {
             KeyAction::Quit => Ok(KeyResult::Quit),
             KeyAction::FileList => self.open_selected_file(out),
@@ -809,34 +860,6 @@ impl EventLoop {
                 self.paint_file_list(true, out)?;
                 Ok(result)
             }
-            KeyAction::ScrollDown => {
-                let next = self.file_list_index.saturating_add(1);
-                self.move_file_selection(next, out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollUp => {
-                let prev = self.file_list_index.saturating_sub(1);
-                self.move_file_selection(prev, out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollTop => {
-                self.move_file_selection(0, out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollBottom => {
-                self.move_file_selection(n.saturating_sub(1), out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollPageDown => {
-                let next = self.file_list_index.saturating_add(page);
-                self.move_file_selection(next, out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollPageUp => {
-                let prev = self.file_list_index.saturating_sub(page);
-                self.move_file_selection(prev, out)?;
-                Ok(KeyResult::Continue)
-            }
             KeyAction::Redraw => {
                 self.help_renderer.redraw(out, &mut self.frames)?;
                 Ok(KeyResult::Continue)
@@ -852,7 +875,13 @@ impl EventLoop {
                 Ok(KeyResult::Continue)
             }
             KeyAction::Smartlog => self.open_smartlog(out),
-            KeyAction::Dash
+            KeyAction::ScrollDown
+            | KeyAction::ScrollUp
+            | KeyAction::ScrollTop
+            | KeyAction::ScrollBottom
+            | KeyAction::ScrollPageDown
+            | KeyAction::ScrollPageUp
+            | KeyAction::Dash
             | KeyAction::DiffMode
             | KeyAction::SearchForward
             | KeyAction::SearchBackward
@@ -2038,10 +2067,93 @@ fn key_action(key: &KeyEvent) -> Option<KeyAction> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FileListScroll {
+    EnsureSelected,
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FileListNav {
+    Select {
+        index: usize,
+        scroll: FileListScroll,
+    },
+    ScrollViewUp,
+    ScrollViewDown,
+    ScrollViewPageUp,
+    ScrollViewPageDown,
+}
+
+fn file_list_nav(
+    action: KeyAction,
+    selected: usize,
+    stat_count: usize,
+    page: usize,
+    selected_below_viewport: bool,
+) -> Option<FileListNav> {
+    match action {
+        KeyAction::ScrollTop => Some(FileListNav::Select {
+            index: 0,
+            scroll: FileListScroll::Top,
+        }),
+        KeyAction::ScrollBottom => Some(FileListNav::Select {
+            index: stat_count.saturating_sub(1),
+            scroll: FileListScroll::Bottom,
+        }),
+        KeyAction::ScrollUp => {
+            if selected == 0 {
+                Some(FileListNav::ScrollViewUp)
+            } else {
+                Some(FileListNav::Select {
+                    index: selected - 1,
+                    scroll: FileListScroll::EnsureSelected,
+                })
+            }
+        }
+        KeyAction::ScrollPageUp => {
+            if selected == 0 {
+                Some(FileListNav::ScrollViewPageUp)
+            } else {
+                Some(FileListNav::Select {
+                    index: selected.saturating_sub(page),
+                    scroll: FileListScroll::EnsureSelected,
+                })
+            }
+        }
+        KeyAction::ScrollDown => {
+            if stat_count == 0 || selected_below_viewport || selected + 1 >= stat_count {
+                Some(FileListNav::ScrollViewDown)
+            } else {
+                Some(FileListNav::Select {
+                    index: selected + 1,
+                    scroll: FileListScroll::EnsureSelected,
+                })
+            }
+        }
+        KeyAction::ScrollPageDown => {
+            if stat_count == 0 || selected_below_viewport || selected + 1 >= stat_count {
+                Some(FileListNav::ScrollViewPageDown)
+            } else {
+                Some(FileListNav::Select {
+                    index: cmp::min(selected.saturating_add(page), stat_count - 1),
+                    scroll: FileListScroll::EnsureSelected,
+                })
+            }
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::capture::DiffViewKind;
+    use crate::event_loop::FileListNav;
+    use crate::event_loop::FileListScroll;
+    use crate::event_loop::KeyAction;
     use crate::event_loop::diff_mode_lines;
+    use crate::event_loop::file_list_nav;
     use crate::event_loop::smartlog_enter_hint;
     use crate::event_loop::smartlog_top_for_offset;
     use crate::repo::digest::CommitDigest;
@@ -2116,6 +2228,63 @@ mod tests {
         assert_eq!(
             "Enter: open",
             smartlog_enter_hint(&view, None, Some(DiffTool::Sl))
+        );
+    }
+
+    #[test]
+    fn test_file_list_nav_scrolls_to_top_and_up_past_first_file() {
+        assert_eq!(
+            Some(FileListNav::Select {
+                index: 0,
+                scroll: FileListScroll::Top,
+            }),
+            file_list_nav(KeyAction::ScrollTop, 3, 7, 10, false)
+        );
+        assert_eq!(
+            Some(FileListNav::Select {
+                index: 0,
+                scroll: FileListScroll::Top,
+            }),
+            file_list_nav(KeyAction::ScrollTop, 0, 7, 10, false)
+        );
+        assert_eq!(
+            Some(FileListNav::ScrollViewUp),
+            file_list_nav(KeyAction::ScrollUp, 0, 7, 10, false)
+        );
+        assert_eq!(
+            Some(FileListNav::ScrollViewPageUp),
+            file_list_nav(KeyAction::ScrollPageUp, 0, 7, 10, false)
+        );
+        assert_eq!(
+            Some(FileListNav::Select {
+                index: 1,
+                scroll: FileListScroll::EnsureSelected,
+            }),
+            file_list_nav(KeyAction::ScrollUp, 2, 7, 10, false)
+        );
+        // After scrolling up into a long commit message (file 0 below viewport),
+        // Down scrolls down through the message until file 0 is back in view.
+        assert_eq!(
+            Some(FileListNav::ScrollViewDown),
+            file_list_nav(KeyAction::ScrollDown, 0, 7, 10, true)
+        );
+        assert_eq!(
+            Some(FileListNav::ScrollViewPageDown),
+            file_list_nav(KeyAction::ScrollPageDown, 0, 7, 10, true)
+        );
+        assert_eq!(
+            Some(FileListNav::Select {
+                index: 1,
+                scroll: FileListScroll::EnsureSelected,
+            }),
+            file_list_nav(KeyAction::ScrollDown, 0, 7, 10, false)
+        );
+        assert_eq!(
+            Some(FileListNav::Select {
+                index: 6,
+                scroll: FileListScroll::Bottom,
+            }),
+            file_list_nav(KeyAction::ScrollBottom, 0, 7, 10, true)
         );
     }
 }
