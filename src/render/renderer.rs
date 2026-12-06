@@ -490,21 +490,38 @@ impl Renderer {
 
     /// Scroll the minimum amount so `line_idx` is inside the viewport.
     pub(crate) fn ensure_line_visible(&mut self, line_idx: usize) {
+        self.ensure_lines_visible(line_idx, line_idx);
+    }
+
+    /// Scroll the minimum amount so every visual row of `first_line..=last_line`
+    /// fits inside the viewport. If the range is taller than the viewport,
+    /// `first_line` sits at the top.
+    pub(crate) fn ensure_lines_visible(&mut self, first_line: usize, last_line: usize) {
         if self.lines.is_empty() {
             return;
         }
-        let line_idx = line_idx.min(self.lines.len().saturating_sub(1));
-        let top = self.top_line_index();
-        let bottom = self.bottom_line_index();
-        if line_idx < top {
-            self.scroll_to_line(line_idx);
+        let max_line = self.lines.len() - 1;
+        let first_line = cmp::min(first_line, max_line);
+        let last_line = cmp::min(cmp::max(last_line, first_line), max_line);
+        let row_counts = self.lines.row_counts();
+        let first_row = visual_row_of_line(row_counts, first_line);
+        let last_count = cmp::max(row_counts[last_line], WrappedRow(1));
+        let last_row = visual_row_of_line(row_counts, last_line)
+            .saturating_add(last_count.saturating_sub(WrappedRow(1)));
+        let layout = self.view_layout();
+        let top_row = layout.content_start;
+        if layout.content_rows == 0 {
             return;
         }
-        if line_idx > bottom {
-            let body = content_height(self.size.height);
-            let target = visual_row_of_line(self.lines.row_counts(), line_idx);
-            let back = WrappedRow(body.saturating_sub(1));
-            self.set_top_row(target.saturating_sub(back));
+        let bottom_row = top_row.saturating_add(WrappedRow(layout.content_rows - 1));
+        if first_row < top_row {
+            self.set_top_row(first_row);
+            return;
+        }
+        if last_row > bottom_row {
+            let back = WrappedRow(layout.content_rows - 1);
+            let desired = cmp::min(first_row, last_row.saturating_sub(back));
+            self.set_top_row(desired);
         }
     }
 
@@ -2367,5 +2384,23 @@ diff --git a/foo b/foo
         assert_eq!("e", row_text(&parser, 0, 10));
         assert_eq!("f", row_text(&parser, 1, 10));
         assert_eq!("       Bot", row_text(&parser, 2, 10));
+    }
+
+    #[test]
+    fn test_ensure_lines_visible_shows_full_range_and_reaches_bot() {
+        let mut renderer = Renderer::new(TerminalBg::Dark, size(10, 4));
+        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
+        // 5 lines, with the last line wrapping onto 2 visual rows (6 rows total).
+        // Body height is 3 rows.
+        renderer.set_lines(parse_command_output(b"h0\nd0\nh1\nd1\n0123456789tail\n"));
+        renderer.ensure_lines_visible(3, 4);
+        let mut buf = Vec::new();
+        renderer.draw(&mut buf, &mut prev).unwrap();
+        let mut parser = vt_parser(4, 10);
+        parser.process(&buf);
+        assert_eq!("d1", row_text(&parser, 0, 10));
+        assert_eq!("0123456789", row_text(&parser, 1, 10));
+        assert_eq!("tail", row_text(&parser, 2, 10));
+        assert_eq!("       Bot", row_text(&parser, 3, 10));
     }
 }

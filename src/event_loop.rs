@@ -58,6 +58,7 @@ use crate::search::state::is_case_mode_status;
 use crate::search::state::status_after_output;
 use crate::smartlog::SmartlogSelection;
 use crate::smartlog::commit_header_row;
+use crate::smartlog::commit_row_range;
 use crate::smartlog::render_lines;
 use crate::terminal::height::Height;
 use crate::terminal::line::Line;
@@ -1169,16 +1170,17 @@ impl EventLoop {
             self.pr_statuses.insert(number, status);
         }
         if matches!(self.mode, Mode::Smartlog) {
-            let keep_offset = match (&self.smartlog, self.smartlog_sel.as_ref()) {
-                (Some(old), Some(sel)) => sel.resolve(old).map(|index| {
-                    (
-                        commit_header_row(old, index),
-                        self.help_renderer.top_line_index(),
-                    )
-                }),
-                _ => None,
+            let scroll = match (&self.smartlog, self.smartlog_sel.as_ref()) {
+                (Some(old), Some(sel)) => sel
+                    .resolve(old)
+                    .map(|index| SmartlogScroll::KeepOffset {
+                        old_row: commit_header_row(old, index),
+                        old_top: self.help_renderer.top_line_index(),
+                    })
+                    .unwrap_or(SmartlogScroll::EnsureSelected),
+                _ => SmartlogScroll::EnsureSelected,
             };
-            self.paint_smartlog_scroll(false, keep_offset, out)?;
+            self.paint_smartlog_scroll(false, scroll, out)?;
         }
         Ok(())
     }
@@ -1208,14 +1210,15 @@ impl EventLoop {
         if !self.smartlog_live.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let keep_offset = match (&self.smartlog, self.smartlog_sel.as_ref()) {
-            (Some(old), Some(sel)) => sel.resolve(old).map(|index| {
-                (
-                    commit_header_row(old, index),
-                    self.help_renderer.top_line_index(),
-                )
-            }),
-            _ => None,
+        let scroll = match (&self.smartlog, self.smartlog_sel.as_ref()) {
+            (Some(old), Some(sel)) => sel
+                .resolve(old)
+                .map(|index| SmartlogScroll::KeepOffset {
+                    old_row: commit_header_row(old, index),
+                    old_top: self.help_renderer.top_line_index(),
+                })
+                .unwrap_or(SmartlogScroll::EnsureSelected),
+            _ => SmartlogScroll::EnsureSelected,
         };
         let next_sel = match &self.smartlog_sel {
             Some(sel) => match sel.resolve(&msg.view) {
@@ -1233,7 +1236,7 @@ impl EventLoop {
         self.smartlog = Some(msg.view);
         self.request_pr_statuses();
         if matches!(self.mode, Mode::Smartlog) {
-            self.paint_smartlog_scroll(false, keep_offset, out)?;
+            self.paint_smartlog_scroll(false, scroll, out)?;
         }
         Ok(())
     }
@@ -1306,17 +1309,13 @@ impl EventLoop {
     }
 
     fn paint_smartlog(&mut self, force: bool, out: &mut io::Stdout) -> anyhow::Result<()> {
-        self.paint_smartlog_scroll(force, None, out)
+        self.paint_smartlog_scroll(force, SmartlogScroll::EnsureSelected, out)
     }
 
-    /// `keep_offset` is `(selected header row, viewport top line)` from
-    /// before a poll replaced the view. The new selection stays at that
-    /// distance from the top so an inserted commit does not jump the
-    /// page, and a ^e/^y scroll away from the cursor is kept.
     fn paint_smartlog_scroll(
         &mut self,
         force: bool,
-        keep_offset: Option<(usize, usize)>,
+        scroll: SmartlogScroll,
         out: &mut io::Stdout,
     ) -> anyhow::Result<()> {
         let Some(view) = &self.smartlog else {
@@ -1331,33 +1330,42 @@ impl EventLoop {
             self.size.width,
         );
         let hint = smartlog_enter_hint(view, self.smartlog_sel.as_ref(), self.tool);
-        if !force {
-            let same_lines = self.help_renderer.lines() == lines.as_slice();
-            let same_label = self.help_renderer.status_label() == Some(hint.as_str());
-            let same_mode = self.help_renderer.status_mode() == Some("(R)");
-            if same_lines {
-                if same_label {
-                    if same_mode {
-                        return Ok(());
-                    }
-                }
-            }
+        let same_lines = self.help_renderer.lines() == lines.as_slice();
+        let same_label = self.help_renderer.status_label() == Some(hint.as_str());
+        let same_mode = self.help_renderer.status_mode() == Some("(R)");
+        let content_unchanged = same_lines && same_label && same_mode;
+        if !force
+            && content_unchanged
+            && !matches!(scroll, SmartlogScroll::Top | SmartlogScroll::Bottom)
+        {
+            return Ok(());
         }
-        self.help_renderer.set_lines(lines);
-        self.help_renderer.set_status_label(Some(hint));
-        // Tree poll is live; `(R)` sits in the status cluster, not in
-        // the Enter hint.
-        self.help_renderer
-            .set_status_mode(Some(String::from("(R)")));
-        if let Some(index) = self.smartlog_sel.as_ref().and_then(|sel| sel.resolve(view)) {
-            let row = commit_header_row(view, index);
-            match keep_offset {
-                Some((old_row, old_top)) => {
+        if force || !content_unchanged {
+            self.help_renderer.set_lines(lines);
+            self.help_renderer.set_status_label(Some(hint));
+            // Tree poll is live; `(R)` sits in the status cluster, not in
+            // the Enter hint.
+            self.help_renderer
+                .set_status_mode(Some(String::from("(R)")));
+        }
+        match scroll {
+            SmartlogScroll::Top => {
+                self.help_renderer.scroll_top();
+            }
+            SmartlogScroll::Bottom => {
+                self.help_renderer.scroll_bottom();
+            }
+            SmartlogScroll::KeepOffset { old_row, old_top } => {
+                if let Some(index) = self.smartlog_sel.as_ref().and_then(|sel| sel.resolve(view)) {
+                    let row = commit_header_row(view, index);
                     let top = smartlog_top_for_offset(old_row, old_top, row);
                     self.help_renderer.scroll_to_line(top);
                 }
-                None => {
-                    self.help_renderer.ensure_line_visible(row);
+            }
+            SmartlogScroll::EnsureSelected => {
+                if let Some(index) = self.smartlog_sel.as_ref().and_then(|sel| sel.resolve(view)) {
+                    let (first, last) = commit_row_range(view, index);
+                    self.help_renderer.ensure_lines_visible(first, last);
                 }
             }
         }
@@ -1369,18 +1377,23 @@ impl EventLoop {
         Ok(())
     }
 
-    fn move_smartlog_sel(&mut self, target: usize, out: &mut io::Stdout) -> anyhow::Result<()> {
+    fn move_smartlog_sel(
+        &mut self,
+        target: usize,
+        scroll: SmartlogScroll,
+        out: &mut io::Stdout,
+    ) -> anyhow::Result<()> {
         let Some(view) = &self.smartlog else {
             return Ok(());
         };
         if view.commits.is_empty() {
             self.smartlog_sel = None;
-            return self.paint_smartlog(false, out);
+            return self.paint_smartlog_scroll(false, scroll, out);
         }
         let last = view.commits.len().saturating_sub(1);
-        let index = target.min(last);
+        let index = cmp::min(target, last);
         self.smartlog_sel = SmartlogSelection::at(view, index);
-        self.paint_smartlog(false, out)
+        self.paint_smartlog_scroll(false, scroll, out)
     }
 
     fn resolved_smartlog_index(&self) -> Option<usize> {
@@ -1508,43 +1521,73 @@ impl EventLoop {
                 Ok(result)
             }
             KeyAction::ScrollDown => {
-                let next = match self.resolved_smartlog_index() {
-                    Some(i) => i.saturating_add(1),
-                    None => 0,
-                };
-                self.move_smartlog_sel(next, out)?;
+                match self.resolved_smartlog_index() {
+                    Some(i) if i + 1 < n => {
+                        self.move_smartlog_sel(i + 1, SmartlogScroll::EnsureSelected, out)?;
+                    }
+                    None if n > 0 => {
+                        self.move_smartlog_sel(0, SmartlogScroll::EnsureSelected, out)?;
+                    }
+                    _ => {
+                        self.help_renderer.scroll_down();
+                        self.help_renderer.draw(out, &mut self.frames)?;
+                    }
+                }
                 Ok(KeyResult::Continue)
             }
             KeyAction::ScrollUp => {
-                let prev = match self.resolved_smartlog_index() {
-                    Some(i) => i.saturating_sub(1),
-                    None => 0,
-                };
-                self.move_smartlog_sel(prev, out)?;
+                match self.resolved_smartlog_index() {
+                    Some(i) if i > 0 => {
+                        self.move_smartlog_sel(i - 1, SmartlogScroll::EnsureSelected, out)?;
+                    }
+                    _ => {
+                        self.help_renderer.scroll_up();
+                        self.help_renderer.draw(out, &mut self.frames)?;
+                    }
+                }
                 Ok(KeyResult::Continue)
             }
             KeyAction::ScrollTop => {
-                self.move_smartlog_sel(0, out)?;
+                self.move_smartlog_sel(0, SmartlogScroll::Top, out)?;
                 Ok(KeyResult::Continue)
             }
             KeyAction::ScrollBottom => {
-                self.move_smartlog_sel(n.saturating_sub(1), out)?;
+                self.move_smartlog_sel(n.saturating_sub(1), SmartlogScroll::Bottom, out)?;
                 Ok(KeyResult::Continue)
             }
             KeyAction::ScrollPageDown => {
-                let next = match self.resolved_smartlog_index() {
-                    Some(i) => i.saturating_add(page),
-                    None => 0,
-                };
-                self.move_smartlog_sel(next, out)?;
+                match self.resolved_smartlog_index() {
+                    Some(i) if i + 1 < n => {
+                        self.move_smartlog_sel(
+                            i.saturating_add(page),
+                            SmartlogScroll::EnsureSelected,
+                            out,
+                        )?;
+                    }
+                    None if n > 0 => {
+                        self.move_smartlog_sel(0, SmartlogScroll::EnsureSelected, out)?;
+                    }
+                    _ => {
+                        self.help_renderer.scroll_page_down();
+                        self.help_renderer.draw(out, &mut self.frames)?;
+                    }
+                }
                 Ok(KeyResult::Continue)
             }
             KeyAction::ScrollPageUp => {
-                let prev = match self.resolved_smartlog_index() {
-                    Some(i) => i.saturating_sub(page),
-                    None => 0,
-                };
-                self.move_smartlog_sel(prev, out)?;
+                match self.resolved_smartlog_index() {
+                    Some(i) if i > 0 => {
+                        self.move_smartlog_sel(
+                            i.saturating_sub(page),
+                            SmartlogScroll::EnsureSelected,
+                            out,
+                        )?;
+                    }
+                    _ => {
+                        self.help_renderer.scroll_page_up();
+                        self.help_renderer.draw(out, &mut self.frames)?;
+                    }
+                }
                 Ok(KeyResult::Continue)
             }
             KeyAction::Redraw => {
@@ -2065,6 +2108,19 @@ fn key_action(key: &KeyEvent) -> Option<KeyAction> {
         }
         _ => None,
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SmartlogScroll {
+    EnsureSelected,
+    /// Keeps the selected header row at the same distance from the viewport
+    /// top when a background poll updates the tree.
+    KeepOffset {
+        old_row: usize,
+        old_top: usize,
+    },
+    Top,
+    Bottom,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

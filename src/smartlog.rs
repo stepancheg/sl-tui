@@ -371,6 +371,27 @@ pub(crate) fn commit_header_row(view: &SmartlogView, commit: usize) -> usize {
     0
 }
 
+/// Inclusive row range belonging to `commit` (header plus description).
+/// The first commit extends to row `0` and the last commit extends to the
+/// end of `view.rows` so reaching either end scrolls all the way to
+/// `Top` / `Bot`.
+pub(crate) fn commit_row_range(view: &SmartlogView, commit: usize) -> (usize, usize) {
+    let header = commit_header_row(view, commit);
+    let first = if commit == 0 { 0 } else { header };
+    let mut last = header;
+    for (i, row) in view.rows.iter().enumerate() {
+        if row.commit == Some(commit) {
+            last = i;
+        }
+    }
+    if commit + 1 >= view.commits.len() {
+        if let Some(end) = view.rows.len().checked_sub(1) {
+            last = end;
+        }
+    }
+    (first, last)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -385,6 +406,7 @@ mod tests {
     use crate::repo::sl::smartlog::SmartlogRowKind;
     use crate::repo::sl::smartlog::SmartlogView;
     use crate::smartlog::SmartlogSelection;
+    use crate::smartlog::commit_row_range;
     use crate::smartlog::format_age;
     use crate::smartlog::render_lines;
     use crate::terminal::width::Width;
@@ -613,5 +635,69 @@ mod tests {
         assert_eq!(Some(1), gone.resolve(&view));
         view.commits.clear();
         assert_eq!(None, gone.resolve(&view));
+    }
+
+    #[test]
+    fn test_commit_row_range_includes_desc_and_trailing_edges() {
+        let make_commit = |node: &str| SmartlogCommit {
+            node: CommitDigest(String::from(node)),
+            parents: Vec::new(),
+            phase: String::from("draft"),
+            bookmarks: Vec::new(),
+            desc: String::from("d"),
+            github_pr: None,
+            author: String::from("t"),
+            date_unix: TimestampsSecs(0),
+            current: false,
+        };
+        let view = SmartlogView {
+            commits: vec![make_commit("a"), make_commit("b"), make_commit("c")],
+            rows: vec![
+                SmartlogRow {
+                    commit: Some(0),
+                    graph: String::from("o  "),
+                    kind: SmartlogRowKind::Header,
+                },
+                SmartlogRow {
+                    commit: Some(0),
+                    graph: String::from("|  "),
+                    kind: SmartlogRowKind::Desc,
+                },
+                SmartlogRow {
+                    commit: None,
+                    graph: String::from("|"),
+                    kind: SmartlogRowKind::Edge,
+                },
+                SmartlogRow {
+                    commit: Some(1),
+                    graph: String::from("o  "),
+                    kind: SmartlogRowKind::Header,
+                },
+                SmartlogRow {
+                    commit: Some(1),
+                    graph: String::from("|  "),
+                    kind: SmartlogRowKind::Desc,
+                },
+                SmartlogRow {
+                    commit: Some(2),
+                    graph: String::from("o  "),
+                    kind: SmartlogRowKind::Header,
+                },
+                SmartlogRow {
+                    commit: Some(2),
+                    graph: String::from("~  "),
+                    kind: SmartlogRowKind::Desc,
+                },
+                SmartlogRow {
+                    commit: None,
+                    graph: String::from("~"),
+                    kind: SmartlogRowKind::Edge,
+                },
+            ],
+            forge: None,
+        };
+        assert_eq!((0, 1), commit_row_range(&view, 0));
+        assert_eq!((3, 4), commit_row_range(&view, 1));
+        assert_eq!((5, 7), commit_row_range(&view, 2));
     }
 }
