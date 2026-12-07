@@ -169,24 +169,24 @@ fn write_wrap_group(
     let mut last_style: Option<Style> = None;
     let mut open_link: Option<&str> = None;
     for row in group {
-        for piece in &row.pieces {
-            let piece_link = piece.link.as_deref();
-            if open_link != piece_link {
+        for span in &row.spans {
+            let span_link = span.link.as_deref();
+            if open_link != span_link {
                 if open_link.is_some() {
                     out.write_all(OSC8_CLOSE)?;
                 }
-                if let Some(link) = piece_link {
+                if let Some(link) = span_link {
                     out.write_all(b"\x1b]8;;")?;
                     out.write_all(link.as_bytes())?;
                     out.write_all(b"\x1b\\")?;
                 }
-                open_link = piece_link;
+                open_link = span_link;
             }
-            if last_style != Some(piece.style) {
-                out.write_all(piece.style.sgr_sequence().as_bytes())?;
-                last_style = Some(piece.style);
+            if last_style != Some(span.style) {
+                out.write_all(span.style.sgr_sequence().as_bytes())?;
+                last_style = Some(span.style);
             }
-            out.write_all(piece.text.as_bytes())?;
+            out.write_all(span.content.as_ref().as_str().as_bytes())?;
         }
     }
     if open_link.is_some() {
@@ -204,7 +204,7 @@ fn write_wrap_group(
         if last_style != Some(Style::plain()) {
             out.write_all(b"\x1b[0m")?;
         }
-        if erase_eol && last.width < terminal_width {
+        if erase_eol && last.width() < terminal_width {
             out.write_all(b"\x1b[K")?;
         }
     }
@@ -220,13 +220,14 @@ mod tests {
 
     use crate::render::cursor::FrameCursor;
     use crate::render::frame::Frame;
-    use crate::render::frame::FramePiece;
     use crate::render::frame::FrameRow;
     use crate::render::frame_renderer::FrameRenderer;
     use crate::terminal::color::TerminalColor;
     use crate::terminal::height::Height;
     use crate::terminal::size::Size;
+    use crate::terminal::span::Span;
     use crate::terminal::style::Style;
+    use crate::terminal::terminal_str::string::TerminalString;
     use crate::terminal::width::Width;
 
     fn vt_parser(rows: u16, cols: u16) -> Parser {
@@ -244,18 +245,21 @@ mod tests {
         }
     }
 
+    fn styled_span(style: Style, text: &str) -> Span {
+        Span {
+            style,
+            content: TerminalString::sanitize(text),
+            link: None,
+        }
+    }
+
     fn plain_row(text: &str) -> FrameRow {
-        let mut pieces = Vec::new();
+        let mut spans = Vec::new();
         if !text.is_empty() {
-            pieces.push(FramePiece {
-                style: Style::plain(),
-                text: text.to_owned(),
-                link: None,
-            });
+            spans.push(styled_span(Style::plain(), text));
         }
         FrameRow {
-            pieces,
-            width: Width(u32::try_from(text.len()).unwrap()),
+            spans,
             wraps_to_next: false,
             fill_eol: false,
         }
@@ -462,12 +466,7 @@ mod tests {
         let mut bg_style = Style::plain();
         bg_style.bg = Some(TerminalColor::Ansi256(8));
         let mut row0 = FrameRow {
-            pieces: vec![FramePiece {
-                style: bg_style,
-                text: String::from("sel"),
-                link: None,
-            }],
-            width: Width(3),
+            spans: vec![styled_span(bg_style, "sel")],
             wraps_to_next: false,
             fill_eol: true,
         };
@@ -492,8 +491,7 @@ mod tests {
         );
 
         // Sanity check that fill_eol is skipped on a wrapping row.
-        row0.pieces[0].text = String::from("0123456789");
-        row0.width = Width(10);
+        row0.spans[0].content = TerminalString::sanitize("0123456789");
         row0.wraps_to_next = true;
         render_into(
             &mut renderer,
@@ -554,12 +552,7 @@ mod tests {
             Frame {
                 size: size(10, 2),
                 rows: vec![FrameRow {
-                    pieces: vec![FramePiece {
-                        style: blue_bg,
-                        text: String::from("abcdef"),
-                        link: None,
-                    }],
-                    width: Width(6),
+                    spans: vec![styled_span(blue_bg, "abcdef")],
                     wraps_to_next: false,
                     fill_eol: false,
                 }],
@@ -573,12 +566,7 @@ mod tests {
             Frame {
                 size: size(10, 2),
                 rows: vec![FrameRow {
-                    pieces: vec![FramePiece {
-                        style: blue_bg,
-                        text: String::from("xy"),
-                        link: None,
-                    }],
-                    width: Width(2),
+                    spans: vec![styled_span(blue_bg, "xy")],
                     wraps_to_next: false,
                     fill_eol: false,
                 }],
@@ -875,12 +863,7 @@ mod tests {
                 size: size(10, 2),
                 rows: vec![
                     FrameRow {
-                        pieces: vec![FramePiece {
-                            style: selected,
-                            text: String::from("sel"),
-                            link: None,
-                        }],
-                        width: Width(3),
+                        spans: vec![styled_span(selected, "sel")],
                         wraps_to_next: false,
                         fill_eol: true,
                     },
@@ -953,12 +936,7 @@ mod tests {
         let mut parser = vt_parser(2, 10);
 
         let wide_row = FrameRow {
-            pieces: vec![FramePiece {
-                style: Style::plain(),
-                text: String::from("宽宽宽宽宽"),
-                link: None,
-            }],
-            width: Width(10),
+            spans: vec![styled_span(Style::plain(), "宽宽宽宽宽")],
             wraps_to_next: false,
             fill_eol: false,
         };

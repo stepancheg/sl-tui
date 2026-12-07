@@ -9,7 +9,6 @@ use crate::diff::file_header_index;
 use crate::render::bar::StatusBar;
 use crate::render::bar::compose_screen;
 use crate::render::frame::Frame;
-use crate::render::frame::FramePiece;
 use crate::render::frame::FrameRow;
 use crate::render::frame_renderer::FrameRenderer;
 use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
@@ -18,6 +17,7 @@ use crate::terminal::height::Height;
 use crate::terminal::line::Line;
 use crate::terminal::line::compile_search;
 use crate::terminal::size::Size;
+use crate::terminal::span::Span;
 use crate::terminal::width::Width;
 use crate::terminal_bg::TerminalBg;
 use crate::theme::search_highlight;
@@ -1165,7 +1165,7 @@ fn line_visual_rows(
         },
         None => None,
     };
-    let mut pieces: Vec<FramePiece> = Vec::new();
+    let mut spans: Vec<Span> = Vec::new();
     let mut col = Width(0);
     let mut byte_off = 0usize;
     for span in &line.spans {
@@ -1174,8 +1174,8 @@ fn line_visual_rows(
         let current_style = search_highlight(span.style, terminal_bg, true);
         let span_link = span.link.clone();
         for ch in span.content.as_ref().chars() {
-            let text = ch.as_str().as_str();
-            let ch_end = byte_off + text.len();
+            let ch_str = ch.as_str();
+            let ch_end = byte_off + ch_str.as_str().len();
             let in_match = ranges
                 .iter()
                 .find(|&&(start, end)| byte_off < end && ch_end > start);
@@ -1185,31 +1185,28 @@ fn line_visual_rows(
                 None => plain_style,
             };
             byte_off = ch_end;
-            let w = ch.width();
+            let w = ch_str.width();
             if w > terminal_width {
                 continue;
             }
             if col + w > terminal_width {
                 rows.push(FrameRow {
-                    pieces,
-                    width: col,
+                    spans,
                     wraps_to_next: col == terminal_width,
                     fill_eol: line.fill_eol,
                 });
-                pieces = Vec::new();
+                spans = Vec::new();
                 col = Width(0);
             }
             let link = span_link.clone();
-            match pieces.last_mut() {
+            match spans.last_mut() {
                 Some(last) if last.style == style && last.link == link => {
-                    last.text.push_str(text);
+                    last.content.push_str(ch_str);
                 }
                 _ => {
-                    let mut owned = String::new();
-                    owned.push_str(text);
-                    pieces.push(FramePiece {
+                    spans.push(Span {
                         style,
-                        text: owned,
+                        content: ch_str.to_owned(),
                         link,
                     });
                 }
@@ -1217,10 +1214,9 @@ fn line_visual_rows(
             col += w;
         }
     }
-    if !pieces.is_empty() || rows.is_empty() {
+    if !spans.is_empty() || rows.is_empty() {
         rows.push(FrameRow {
-            pieces,
-            width: col,
+            spans,
             wraps_to_next: false,
             fill_eol: line.fill_eol,
         });
@@ -1448,10 +1444,10 @@ mod tests {
                 );
                 assert_eq!(end - start, sliced.len());
                 for (i, (got, expected)) in sliced.iter().zip(full[start..end].iter()).enumerate() {
-                    assert_eq!(expected.width, got.width);
+                    assert_eq!(expected.width(), got.width());
                     let expected_wraps = i + 1 < sliced.len() && expected.wraps_to_next;
                     assert_eq!(expected_wraps, got.wraps_to_next);
-                    assert_eq!(expected.pieces, got.pieces);
+                    assert_eq!(expected.spans, got.spans);
                 }
             }
         }

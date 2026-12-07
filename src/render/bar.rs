@@ -2,10 +2,11 @@ use std::cmp;
 
 use crate::render::cursor::FrameCursor;
 use crate::render::frame::Frame;
-use crate::render::frame::FramePiece;
 use crate::render::frame::FrameRow;
 use crate::terminal::size::Size;
+use crate::terminal::span::Span;
 use crate::terminal::style::Style;
+use crate::terminal::terminal_str::string::TerminalString;
 use crate::terminal::width::Width;
 use crate::terminal_bg::TerminalBg;
 
@@ -174,15 +175,14 @@ fn bottom_bar_row(terminal_bg: TerminalBg, width: Width, left: &str, right: &str
     text.push_str(&right);
     let mut style = Style::plain();
     style.bg = Some(terminal_bg.row_highlight());
-    let mut pieces = Vec::new();
-    pieces.push(FramePiece {
+    let mut spans = Vec::new();
+    spans.push(Span {
         style,
-        text,
+        content: TerminalString::sanitize(text),
         link: None,
     });
     FrameRow {
-        pieces,
-        width,
+        spans,
         wraps_to_next: false,
         fill_eol: false,
     }

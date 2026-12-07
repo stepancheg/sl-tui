@@ -1,21 +1,12 @@
 use crate::render::cursor::FrameCursor;
 use crate::terminal::size::Size;
-use crate::terminal::style::Style;
+use crate::terminal::span::Span;
 use crate::terminal::width::Width;
-
-/// A styled run of text (and optional OSC 8 hyperlink) within a [`FrameRow`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct FramePiece {
-    pub(crate) style: Style,
-    pub(crate) text: String,
-    pub(crate) link: Option<String>,
-}
 
 /// One visual screen row in a [`Frame`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FrameRow {
-    pub(crate) pieces: Vec<FramePiece>,
-    pub(crate) width: Width,
+    pub(crate) spans: Vec<Span>,
     /// True when this row auto-wraps directly into the following row
     /// without a newline.
     pub(crate) wraps_to_next: bool,
@@ -26,15 +17,18 @@ pub(crate) struct FrameRow {
 impl FrameRow {
     pub(crate) fn empty() -> FrameRow {
         FrameRow {
-            pieces: Vec::new(),
-            width: Width(0),
+            spans: Vec::new(),
             wraps_to_next: false,
             fill_eol: false,
         }
     }
 
+    pub(crate) fn width(&self) -> Width {
+        self.spans.iter().map(Span::width).sum()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
-        self.pieces.is_empty() && !self.fill_eol
+        self.spans.is_empty() && !self.fill_eol
     }
 }
 

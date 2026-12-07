@@ -4,11 +4,13 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 
-use crate::render::frame::FramePiece;
 use crate::render::frame::FrameRow;
 use crate::search::prompt::Prompt;
 use crate::search::prompt::PromptOutcome;
+use crate::terminal::span::Span;
 use crate::terminal::style::Style;
+use crate::terminal::terminal_str::str::TerminalStr;
+use crate::terminal::terminal_str::string::TerminalString;
 use crate::terminal::width::Width;
 use crate::terminal_bg::TerminalBg;
 use crate::theme::diff_file_header_style;
@@ -387,15 +389,14 @@ fn window_around_selection(total: usize, selected: Option<usize>, budget: usize)
 
 fn separator_row(width: Width) -> FrameRow {
     let cols = usize::try_from(width.0).unwrap_or(0);
-    let mut pieces = Vec::new();
-    pieces.push(FramePiece {
+    let mut spans = Vec::new();
+    spans.push(Span {
         style: diff_note_style(),
-        text: "-".repeat(cols),
+        content: TerminalString::from_str_and_width(&"-".repeat(cols), width),
         link: None,
     });
     FrameRow {
-        pieces,
-        width,
+        spans,
         wraps_to_next: false,
         fill_eol: false,
     }
@@ -418,50 +419,37 @@ fn completion_item_row(
         desc_style.bg = bg;
     }
 
-    let mut pieces = Vec::new();
+    let mut spans = Vec::new();
     let mut used = Width(0);
     push_clipped(
-        &mut pieces,
+        &mut spans,
         &mut used,
         width,
         if selected { "> " } else { "  " },
         prefix_style,
     );
-    push_clipped(&mut pieces, &mut used, width, spec.name, name_style);
+    push_clipped(&mut spans, &mut used, width, spec.name, name_style);
     let name_pad = max_name.saturating_sub(Width::of_str(spec.name).0);
     if name_pad > 0 {
         let spaces = " ".repeat(usize::try_from(name_pad).unwrap_or(0));
-        push_clipped(&mut pieces, &mut used, width, &spaces, prefix_style);
+        push_clipped(&mut spans, &mut used, width, &spaces, prefix_style);
     }
-    push_clipped(&mut pieces, &mut used, width, "  ", prefix_style);
-    push_clipped(&mut pieces, &mut used, width, spec.description, desc_style);
+    push_clipped(&mut spans, &mut used, width, "  ", prefix_style);
+    push_clipped(&mut spans, &mut used, width, spec.description, desc_style);
 
     if selected && used.0 < width.0 {
         let pad = usize::try_from(width.0 - used.0).unwrap_or(0);
-        push_clipped(
-            &mut pieces,
-            &mut used,
-            width,
-            &" ".repeat(pad),
-            prefix_style,
-        );
+        push_clipped(&mut spans, &mut used, width, &" ".repeat(pad), prefix_style);
     }
 
     FrameRow {
-        pieces,
-        width: used,
+        spans,
         wraps_to_next: false,
         fill_eol: selected,
     }
 }
 
-fn push_clipped(
-    pieces: &mut Vec<FramePiece>,
-    used: &mut Width,
-    limit: Width,
-    text: &str,
-    style: Style,
-) {
+fn push_clipped(spans: &mut Vec<Span>, used: &mut Width, limit: Width, text: &str, style: Style) {
     if used.0 >= limit.0 || text.is_empty() {
         return;
     }
@@ -479,15 +467,17 @@ fn push_clipped(
     if out.is_empty() {
         return;
     }
-    *used += Width(taken);
-    match pieces.last_mut() {
+    let out_width = Width(taken);
+    *used += out_width;
+    match spans.last_mut() {
         Some(last) if last.style == style && last.link.is_none() => {
-            last.text.push_str(&out);
+            last.content
+                .push_str(TerminalStr::unchecked_new(&out, out_width));
         }
         _ => {
-            pieces.push(FramePiece {
+            spans.push(Span {
                 style,
-                text: out,
+                content: TerminalString::from_str_and_width(&out, out_width),
                 link: None,
             });
         }
