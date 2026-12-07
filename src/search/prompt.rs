@@ -26,11 +26,7 @@ pub(crate) enum PromptOutcome {
 }
 
 impl Prompt {
-    pub(crate) fn new(forward: bool) -> Prompt {
-        Prompt::with_prefix(if forward { '/' } else { '?' })
-    }
-
-    pub(crate) fn with_prefix(prefix: char) -> Prompt {
+    pub(crate) fn new(prefix: char) -> Prompt {
         Prompt {
             prefix,
             query: String::new(),
@@ -38,6 +34,10 @@ impl Prompt {
             history_pos: None,
             draft: String::new(),
         }
+    }
+
+    pub(crate) fn search(forward: bool) -> Prompt {
+        Prompt::new(if forward { '/' } else { '?' })
     }
 
     pub(crate) fn forward(&self) -> bool {
@@ -84,7 +84,7 @@ impl Prompt {
     }
 
     /// Display columns from the start of the status label to the caret.
-    /// The label begins with `/` or `?`.
+    /// The label begins with a single-column prefix (`/` / `?` / `:`).
     pub(crate) fn caret_cols(&self) -> u32 {
         let mut cols = 1u32;
         for c in self.query[..self.cursor].chars() {
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn test_prompt_editing() {
-        let mut prompt = Prompt::new(true);
+        let mut prompt = Prompt::search(true);
         assert_eq!("/", prompt.status_label());
         assert_eq!(
             PromptOutcome::Editing,
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn test_prompt_insert_pasted() {
-        let mut prompt = Prompt::new(true);
+        let mut prompt = Prompt::search(true);
         assert_eq!(true, prompt.insert_pasted("ab\nc\td"));
         assert_eq!("/abcd", prompt.status_label());
         assert_eq!(5, prompt.caret_cols());
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn test_prompt_readline_keys() {
-        let mut prompt = Prompt::new(true);
+        let mut prompt = Prompt::search(true);
         for c in ['f', 'o', 'o', ' ', 'b', 'a', 'r'] {
             prompt.on_key(&press(KeyCode::Char(c), KeyModifiers::NONE), &[]);
         }
@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn test_prompt_cancel_and_backward_prefix() {
-        let mut prompt = Prompt::new(false);
+        let mut prompt = Prompt::search(false);
         assert_eq!("?", prompt.status_label());
         assert_eq!(
             PromptOutcome::Cancel,
@@ -461,7 +461,7 @@ mod tests {
         entries.push("one".to_owned());
         entries.push("two".to_owned());
         entries.push("three".to_owned());
-        let mut prompt = Prompt::new(true);
+        let mut prompt = Prompt::search(true);
         assert_eq!(
             PromptOutcome::Editing,
             prompt.on_key(&press(KeyCode::Char('x'), KeyModifiers::NONE), &entries)

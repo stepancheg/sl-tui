@@ -6,13 +6,14 @@ use crate::diff::DiffOutput;
 use crate::diff::FileHeaderSpan;
 use crate::diff::FileKey;
 use crate::diff::file_header_index;
-use crate::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
 use crate::render::bar::StatusBar;
 use crate::render::bar::compose_screen;
 use crate::render::frame::Frame;
 use crate::render::frame::FramePiece;
 use crate::render::frame::FrameRow;
 use crate::render::frame_renderer::FrameRenderer;
+use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
+use crate::render::wrapped_row::WrappedRow;
 use crate::terminal::height::Height;
 use crate::terminal::line::Line;
 use crate::terminal::line::compile_search;
@@ -20,7 +21,6 @@ use crate::terminal::size::Size;
 use crate::terminal::width::Width;
 use crate::terminal_bg::TerminalBg;
 use crate::theme::search_highlight;
-use crate::wrapped_row::WrappedRow;
 
 /// Place in the original `\n`-separated lines, before wrapping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1241,13 +1241,14 @@ mod tests {
     use std::cmp;
     use std::num::NonZeroU16;
 
-    use crate::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
-    use crate::lines_with_wrapped_row_count::line_visual_row_count;
     use crate::render::bar::StatusBar;
+    use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
+    use crate::render::lines_with_wrapped_row_count::line_visual_row_count;
     use crate::render::renderer::Renderer;
     use crate::render::renderer::line_visual_rows;
     use crate::render::renderer::viewport_ruler;
     use crate::render::renderer::visual_rows_in_range;
+    use crate::render::wrapped_row::WrappedRow;
     use crate::terminal::color::TerminalColor;
     use crate::terminal::height::Height;
     use crate::terminal::parse::parse_command_output;
@@ -1257,7 +1258,6 @@ mod tests {
     use crate::theme::NVIM_DARK_GREY1;
     use crate::theme::NVIM_DARK_YELLOW;
     use crate::theme::NVIM_LIGHT_YELLOW;
-    use crate::wrapped_row::WrappedRow;
 
     fn vt_parser(rows: u16, cols: u16) -> vt100::Parser {
         vt100::Parser::new(

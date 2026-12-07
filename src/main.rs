@@ -4,7 +4,6 @@ mod diff;
 mod event_loop;
 mod help;
 mod interval_arg;
-mod lines_with_wrapped_row_count;
 mod render;
 mod repo;
 mod search;
@@ -13,7 +12,6 @@ mod terminal;
 mod terminal_bg;
 mod theme;
 mod util;
-mod wrapped_row;
 
 use std::panic;
 use std::sync::Arc;

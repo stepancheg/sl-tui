@@ -1,6 +1,6 @@
+use crate::render::wrapped_row::WrappedRow;
 use crate::terminal::line::Line;
 use crate::terminal::width::Width;
-use crate::wrapped_row::WrappedRow;
 
 /// Original lines and the wrapped-row count of each line at one width.
 ///

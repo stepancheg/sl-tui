@@ -63,7 +63,7 @@ pub(crate) fn restore_terminal() {
 ///
 /// Returns `Ok(true)` when the command exited with status 0, `Ok(false)` when
 /// it failed or could not be spawned.
-pub(crate) fn run_in_main_screen(program: &str, args: &[&str]) -> io::Result<bool> {
+pub(crate) fn run_in_main_screen(program: &str, args: &[String]) -> io::Result<bool> {
     leave_alt_screen()?;
     let run_result = run_command_and_wait_on_failure(program, args);
     let reenter_result = enter_alt_screen();
@@ -71,7 +71,7 @@ pub(crate) fn run_in_main_screen(program: &str, args: &[&str]) -> io::Result<boo
     run_result
 }
 
-fn run_command_and_wait_on_failure(program: &str, args: &[&str]) -> io::Result<bool> {
+fn run_command_and_wait_on_failure(program: &str, args: &[String]) -> io::Result<bool> {
     let mut cmd_display = String::from(program);
     for arg in args {
         cmd_display.push(' ');

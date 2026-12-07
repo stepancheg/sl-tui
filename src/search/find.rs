@@ -207,6 +207,7 @@ mod tests {
     use std::num::NonZeroU16;
 
     use crate::render::renderer::Renderer;
+    use crate::render::wrapped_row::WrappedRow;
     use crate::search::find::SearchOutcome;
     use crate::search::find::find_backward;
     use crate::search::find::find_forward;
@@ -220,7 +221,6 @@ mod tests {
     use crate::terminal::width::Width;
     use crate::terminal_bg::TerminalBg;
     use crate::theme::NVIM_LIGHT_YELLOW;
-    use crate::wrapped_row::WrappedRow;
 
     fn vt_parser(rows: u16, cols: u16) -> vt100::Parser {
         vt100::Parser::new(

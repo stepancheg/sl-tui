@@ -16,11 +16,21 @@ use crate::theme::diff_note_style;
 
 pub(crate) const UNKNOWN_COMMAND_PREFIX: &str = "unknown command: ";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum DiffTarget {
+    Rev(String),
+    Change(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Command {
+    Diff { target: DiffTarget, stat: bool },
+    Goto(Option<String>),
     Help,
     Prev,
     Next,
+    Show { rev: Option<String>, stat: bool },
+    Sl,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +40,14 @@ struct CommandSpec {
 }
 
 const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "diff",
+        description: "Open diff (-r <rev> | -c <rev>) [--stat]",
+    },
+    CommandSpec {
+        name: "goto",
+        description: "Run sl goto [rev]",
+    },
     CommandSpec {
         name: "help",
         description: "Show help",
@@ -42,13 +60,21 @@ const COMMANDS: &[CommandSpec] = &[
         name: "prev",
         description: "Run sl prev",
     },
+    CommandSpec {
+        name: "show",
+        description: "Show commit diff (--stat for stat)",
+    },
+    CommandSpec {
+        name: "sl",
+        description: "Open smartlog",
+    },
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CommandParse {
     Empty,
     Command(Command),
-    Unknown(String),
+    Error(String),
 }
 
 pub(crate) fn parse_command(input: &str) -> CommandParse {
@@ -56,20 +82,108 @@ pub(crate) fn parse_command(input: &str) -> CommandParse {
     if trimmed.is_empty() {
         return CommandParse::Empty;
     }
-    match trimmed {
-        "h" | "help" => CommandParse::Command(Command::Help),
-        "prev" => CommandParse::Command(Command::Prev),
-        "next" => CommandParse::Command(Command::Next),
-        other => CommandParse::Unknown(other.to_owned()),
+    let (name, rest) = match trimmed.find(char::is_whitespace) {
+        Some(i) => (&trimmed[..i], trimmed[i..].trim()),
+        None => (trimmed, ""),
+    };
+    match name {
+        "diff" => match parse_diff_command(rest) {
+            Ok(cmd) => CommandParse::Command(cmd),
+            Err(err) => CommandParse::Error(err),
+        },
+        "goto" | "co" | "checkout" => {
+            let rev = if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_owned())
+            };
+            CommandParse::Command(Command::Goto(rev))
+        }
+        "h" | "help" if rest.is_empty() => CommandParse::Command(Command::Help),
+        "prev" if rest.is_empty() => CommandParse::Command(Command::Prev),
+        "next" if rest.is_empty() => CommandParse::Command(Command::Next),
+        "show" => match parse_show_command(rest) {
+            Some(cmd) => CommandParse::Command(cmd),
+            None => CommandParse::Error(format!("{UNKNOWN_COMMAND_PREFIX}{trimmed}")),
+        },
+        "sl" if rest.is_empty() => CommandParse::Command(Command::Sl),
+        _ => CommandParse::Error(format!("{UNKNOWN_COMMAND_PREFIX}{trimmed}")),
     }
+}
+
+fn parse_diff_command(rest: &str) -> Result<Command, String> {
+    let mut stat = false;
+    let mut rev: Option<String> = None;
+    let mut change: Option<String> = None;
+    let mut tokens = rest.split_whitespace();
+    while let Some(token) = tokens.next() {
+        match token {
+            "--stat" => {
+                if stat {
+                    return Err(String::from("diff: duplicate --stat"));
+                }
+                stat = true;
+            }
+            "-r" | "--rev" => {
+                let Some(val) = tokens.next() else {
+                    return Err(format!("diff: missing value for {token}"));
+                };
+                if rev.is_some() {
+                    return Err(String::from("diff: duplicate -r"));
+                }
+                rev = Some(val.to_owned());
+            }
+            "-c" | "--change" => {
+                let Some(val) = tokens.next() else {
+                    return Err(format!("diff: missing value for {token}"));
+                };
+                if change.is_some() {
+                    return Err(String::from("diff: duplicate -c"));
+                }
+                change = Some(val.to_owned());
+            }
+            other => {
+                return Err(format!("diff: unexpected argument: {other}"));
+            }
+        }
+    }
+    match (rev, change) {
+        (Some(_), Some(_)) => Err(String::from("diff: -r and -c cannot be used together")),
+        (None, None) => Err(String::from("diff: pass -r <rev> or -c <rev>")),
+        (Some(rev), None) => Ok(Command::Diff {
+            target: DiffTarget::Rev(rev),
+            stat,
+        }),
+        (None, Some(change)) => Ok(Command::Diff {
+            target: DiffTarget::Change(change),
+            stat,
+        }),
+    }
+}
+
+fn parse_show_command(rest: &str) -> Option<Command> {
+    let mut stat = false;
+    let mut rev: Option<String> = None;
+    for token in rest.split_whitespace() {
+        if token == "--stat" {
+            if stat {
+                return None;
+            }
+            stat = true;
+        } else if token.starts_with('-') {
+            return None;
+        } else if rev.is_none() {
+            rev = Some(token.to_owned());
+        } else {
+            return None;
+        }
+    }
+    Some(Command::Show { rev, stat })
 }
 
 /// Bottom-line `:` command prompt widget with prefix-filtered completion.
 pub(crate) struct CommandWidget {
     prompt: Prompt,
-    /// User-typed prefix used to filter [`COMMANDS`]. Kept while Up/Down
-    /// steps through completions so filling the prompt does not collapse the list.
-    filter: String,
     /// Selected index into the filtered command list.
     selected: Option<usize>,
 }
@@ -77,8 +191,7 @@ pub(crate) struct CommandWidget {
 impl CommandWidget {
     pub(crate) fn new() -> CommandWidget {
         CommandWidget {
-            prompt: Prompt::with_prefix(':'),
-            filter: String::new(),
+            prompt: Prompt::new(':'),
             selected: None,
         }
     }
@@ -93,7 +206,7 @@ impl CommandWidget {
 
     pub(crate) fn insert_pasted(&mut self, text: &str) -> bool {
         if self.prompt.insert_pasted(text) {
-            self.sync_filter_from_prompt();
+            self.selected = None;
             true
         } else {
             false
@@ -105,20 +218,51 @@ impl CommandWidget {
             && !key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Up if plain => return self.step_selection(false),
-            KeyCode::Down | KeyCode::Tab if plain => return self.step_selection(true),
-            KeyCode::BackTab if plain => return self.step_selection(false),
+            KeyCode::Down if plain => return self.step_selection(true),
+            KeyCode::Tab if plain => return self.complete_tab(),
+            KeyCode::Enter if plain => {
+                if self.apply_selected() {
+                    return PromptOutcome::Editing;
+                }
+            }
             _ => {}
         }
         let before = self.prompt.query().to_owned();
         let outcome = self.prompt.on_key(key, &[]);
         if outcome == PromptOutcome::Editing && self.prompt.query() != before {
-            self.sync_filter_from_prompt();
+            self.selected = None;
         }
         outcome
     }
 
+    fn apply_selected(&mut self) -> bool {
+        let Some(idx) = self.selected else {
+            return false;
+        };
+        let matches = self.matching_commands();
+        self.selected = None;
+        let Some(spec) = matches.get(idx) else {
+            return false;
+        };
+        self.prompt.set_query(spec.name.to_owned());
+        true
+    }
+
+    fn complete_tab(&mut self) -> PromptOutcome {
+        if self.apply_selected() {
+            return PromptOutcome::Editing;
+        }
+        let matches = self.matching_commands();
+        let names: Vec<&str> = matches.iter().map(|spec| spec.name).collect();
+        let prefix = longest_common_prefix(&names);
+        if prefix.is_empty() || prefix == self.prompt.query() {
+            return PromptOutcome::Ignore;
+        }
+        self.prompt.set_query(prefix.to_owned());
+        PromptOutcome::Editing
+    }
+
     pub(crate) fn take_input(&mut self) -> String {
-        self.filter.clear();
         self.selected = None;
         self.prompt.take_query()
     }
@@ -169,10 +313,11 @@ impl CommandWidget {
     }
 
     fn matching_commands(&self) -> Vec<CommandSpec> {
+        let prefix = self.prompt.query().trim_start();
         COMMANDS
             .iter()
             .copied()
-            .filter(|spec| spec.name.starts_with(self.filter.as_str()))
+            .filter(|spec| spec.name.starts_with(prefix))
             .collect()
     }
 
@@ -200,14 +345,29 @@ impl CommandWidget {
             }
         };
         self.selected = Some(next);
-        self.prompt.set_query(matches[next].name.to_owned());
         PromptOutcome::Editing
     }
+}
 
-    fn sync_filter_from_prompt(&mut self) {
-        self.filter = self.prompt.query().trim_start().to_owned();
-        self.selected = None;
+fn longest_common_prefix<'a>(items: &[&'a str]) -> &'a str {
+    let Some(&first) = items.first() else {
+        return "";
+    };
+    let mut len = first.len();
+    for &item in &items[1..] {
+        let mut common = 0usize;
+        for (a, b) in first[..len].chars().zip(item.chars()) {
+            if a != b {
+                break;
+            }
+            common += a.len_utf8();
+        }
+        len = common;
+        if len == 0 {
+            break;
+        }
     }
+    &first[..len]
 }
 
 fn window_around_selection(total: usize, selected: Option<usize>, budget: usize) -> (usize, usize) {
@@ -349,6 +509,8 @@ mod tests {
     use crate::command::Command;
     use crate::command::CommandParse;
     use crate::command::CommandWidget;
+    use crate::command::DiffTarget;
+    use crate::command::longest_common_prefix;
     use crate::command::parse_command;
     use crate::render::bar::StatusBar;
     use crate::render::frame_renderer::FrameRenderer;
@@ -386,6 +548,74 @@ mod tests {
     fn test_parse_command() {
         assert_eq!(CommandParse::Empty, parse_command(""));
         assert_eq!(CommandParse::Empty, parse_command("   "));
+        assert_eq!(
+            CommandParse::Command(Command::Diff {
+                target: DiffTarget::Rev(String::from("prev")),
+                stat: false,
+            }),
+            parse_command("diff -r prev")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Diff {
+                target: DiffTarget::Change(String::from("abc123")),
+                stat: false,
+            }),
+            parse_command("diff -c abc123")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Diff {
+                target: DiffTarget::Rev(String::from("prev")),
+                stat: true,
+            }),
+            parse_command("diff --stat -r prev")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Diff {
+                target: DiffTarget::Change(String::from(".")),
+                stat: true,
+            }),
+            parse_command("diff -c . --stat")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("diff: pass -r <rev> or -c <rev>")),
+            parse_command("diff")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("diff: pass -r <rev> or -c <rev>")),
+            parse_command("diff --stat")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("diff: -r and -c cannot be used together")),
+            parse_command("diff -r a -c b")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("diff: missing value for -r")),
+            parse_command("diff -r")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Goto(None)),
+            parse_command("goto")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Goto(None)),
+            parse_command("co")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Goto(None)),
+            parse_command("checkout")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Goto(Some(String::from("aaaa")))),
+            parse_command("goto aaaa")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Goto(Some(String::from("main")))),
+            parse_command("co   main ")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Goto(Some(String::from("1234")))),
+            parse_command("checkout 1234")
+        );
         assert_eq!(CommandParse::Command(Command::Help), parse_command("h"));
         assert_eq!(CommandParse::Command(Command::Help), parse_command("help"));
         assert_eq!(
@@ -395,11 +625,51 @@ mod tests {
         assert_eq!(CommandParse::Command(Command::Prev), parse_command("prev"));
         assert_eq!(CommandParse::Command(Command::Next), parse_command("next"));
         assert_eq!(
-            CommandParse::Unknown(String::from("foo")),
+            CommandParse::Command(Command::Show {
+                rev: None,
+                stat: false,
+            }),
+            parse_command("show")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Show {
+                rev: None,
+                stat: true,
+            }),
+            parse_command("show --stat")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Show {
+                rev: Some(String::from("abc123")),
+                stat: false,
+            }),
+            parse_command("show abc123")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Show {
+                rev: Some(String::from("abc123")),
+                stat: true,
+            }),
+            parse_command("show --stat abc123")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Show {
+                rev: Some(String::from("abc123")),
+                stat: true,
+            }),
+            parse_command("show abc123 --stat")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("unknown command: show --bogus")),
+            parse_command("show --bogus")
+        );
+        assert_eq!(CommandParse::Command(Command::Sl), parse_command("sl"));
+        assert_eq!(
+            CommandParse::Error(String::from("unknown command: foo")),
             parse_command("foo")
         );
         assert_eq!(
-            CommandParse::Unknown(String::from("help extra")),
+            CommandParse::Error(String::from("unknown command: help extra")),
             parse_command("help extra")
         );
     }
@@ -440,42 +710,62 @@ mod tests {
     #[test]
     fn test_command_widget_completion_up_down_and_filter() {
         let mut widget = CommandWidget::new();
-        // Open `:`: all 3 commands match.
+        // Open `:`: all 7 commands match.
         let names = |w: &CommandWidget| -> Vec<&'static str> {
             w.matching_commands().into_iter().map(|c| c.name).collect()
         };
-        assert_eq!(vec!["help", "next", "prev"], names(&widget));
+        assert_eq!(
+            vec!["diff", "goto", "help", "next", "prev", "show", "sl"],
+            names(&widget)
+        );
 
-        // Down selects from top, fills status bar, keeps full list.
+        // Down moves completion cursor without editing the command line.
         assert_eq!(
             PromptOutcome::Editing,
             widget.on_key(&press(KeyCode::Down, KeyModifiers::NONE))
         );
-        assert_eq!(":help", widget.status_label());
+        assert_eq!(":", widget.status_label());
         assert_eq!(Some(0), widget.selected);
-        assert_eq!(vec!["help", "next", "prev"], names(&widget));
+        assert_eq!(
+            vec!["diff", "goto", "help", "next", "prev", "show", "sl"],
+            names(&widget)
+        );
 
         assert_eq!(
             PromptOutcome::Editing,
             widget.on_key(&press(KeyCode::Down, KeyModifiers::NONE))
         );
-        assert_eq!(":next", widget.status_label());
+        assert_eq!(":", widget.status_label());
         assert_eq!(Some(1), widget.selected);
 
         assert_eq!(
             PromptOutcome::Editing,
             widget.on_key(&press(KeyCode::Up, KeyModifiers::NONE))
         );
-        assert_eq!(":help", widget.status_label());
+        assert_eq!(":", widget.status_label());
         assert_eq!(Some(0), widget.selected);
 
-        // Up from top wraps to bottom (`prev`).
+        // Up from top wraps to bottom (`sl`).
         assert_eq!(
             PromptOutcome::Editing,
             widget.on_key(&press(KeyCode::Up, KeyModifiers::NONE))
         );
-        assert_eq!(":prev", widget.status_label());
-        assert_eq!(Some(2), widget.selected);
+        assert_eq!(":", widget.status_label());
+        assert_eq!(Some(6), widget.selected);
+
+        // Enter populates the command line with the selected command, then a
+        // second Enter submits it.
+        assert_eq!(
+            PromptOutcome::Editing,
+            widget.on_key(&press(KeyCode::Enter, KeyModifiers::NONE))
+        );
+        assert_eq!(":sl", widget.status_label());
+        assert_eq!(None, widget.selected);
+        assert_eq!(
+            PromptOutcome::Submit,
+            widget.on_key(&press(KeyCode::Enter, KeyModifiers::NONE))
+        );
+        assert_eq!("sl", widget.take_input());
 
         // Prefix filtering: `:he` filters to only `help`.
         let mut filtered = CommandWidget::new();
@@ -489,8 +779,15 @@ mod tests {
             PromptOutcome::Editing,
             filtered.on_key(&press(KeyCode::Up, KeyModifiers::NONE))
         );
-        assert_eq!(":help", filtered.status_label());
+        assert_eq!(":he", filtered.status_label());
         assert_eq!(Some(0), filtered.selected);
+
+        assert_eq!(
+            PromptOutcome::Editing,
+            filtered.on_key(&press(KeyCode::Enter, KeyModifiers::NONE))
+        );
+        assert_eq!(":help", filtered.status_label());
+        assert_eq!(None, filtered.selected);
 
         // Non-matching prefix hides completions and ignores Up/Down.
         filtered.on_key(&press(KeyCode::Char('z'), KeyModifiers::NONE));
@@ -517,8 +814,8 @@ mod tests {
     #[test]
     fn test_command_widget_renders_completion_above_bar() {
         let size = Size {
-            width: Width(24),
-            height: Height(7),
+            width: Width(48),
+            height: Height(11),
         };
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
         let mut frames = FrameRenderer::new();
@@ -526,7 +823,7 @@ mod tests {
         let mut widget = CommandWidget::new();
         widget.on_key(&press(KeyCode::Down, KeyModifiers::NONE));
         let label = widget.status_label();
-        let overlay = widget.completion_rows(TerminalBg::Dark, size.width, 6);
+        let overlay = widget.completion_rows(TerminalBg::Dark, size.width, 10);
 
         let mut buf = Vec::new();
         renderer
@@ -542,28 +839,48 @@ mod tests {
             )
             .unwrap();
 
-        let mut parser = Parser::new(NonZeroU16::new(7).unwrap(), NonZeroU16::new(24).unwrap(), 0);
+        let mut parser = Parser::new(
+            NonZeroU16::new(11).unwrap(),
+            NonZeroU16::new(48).unwrap(),
+            0,
+        );
         parser.process(&buf);
-        assert_eq!("line 0", row_text(&parser, 0, 24));
-        assert_eq!("line 1", row_text(&parser, 1, 24));
-        assert_eq!("------------------------", row_text(&parser, 2, 24));
-        assert_eq!("> help  Show help", row_text(&parser, 3, 24));
-        assert_eq!("  next  Run sl next", row_text(&parser, 4, 24));
-        assert_eq!("  prev  Run sl prev", row_text(&parser, 5, 24));
-        assert_eq!(":help                Bot", row_text(&parser, 6, 24));
+        assert_eq!("line 0", row_text(&parser, 0, 48));
+        assert_eq!("line 1", row_text(&parser, 1, 48));
+        assert_eq!(
+            "------------------------------------------------",
+            row_text(&parser, 2, 48)
+        );
+        assert_eq!(
+            "> diff  Open diff (-r <rev> | -c <rev>) [--stat]",
+            row_text(&parser, 3, 48)
+        );
+        assert_eq!("  goto  Run sl goto [rev]", row_text(&parser, 4, 48));
+        assert_eq!("  help  Show help", row_text(&parser, 5, 48));
+        assert_eq!("  next  Run sl next", row_text(&parser, 6, 48));
+        assert_eq!("  prev  Run sl prev", row_text(&parser, 7, 48));
+        assert_eq!(
+            "  show  Show commit diff (--stat for stat)",
+            row_text(&parser, 8, 48)
+        );
+        assert_eq!("  sl    Open smartlog", row_text(&parser, 9, 48));
+        assert_eq!(
+            ":                                            Bot",
+            row_text(&parser, 10, 48)
+        );
         assert_eq!(Color::Idx(8), parser.screen().cell(3, 0).unwrap().bgcolor());
         assert_eq!(
             Color::Default,
             parser.screen().cell(4, 0).unwrap().bgcolor()
         );
         assert_eq!(false, parser.screen().hide_cursor());
-        assert_eq!((6, 5), parser.screen().cursor_position());
+        assert_eq!((10, 1), parser.screen().cursor_position());
 
         // Filtering to `:he` shrinks the overlay and restores body lines.
         let mut filtered = CommandWidget::new();
         filtered.insert_pasted("he");
         let label = filtered.status_label();
-        let overlay = filtered.completion_rows(TerminalBg::Dark, size.width, 6);
+        let overlay = filtered.completion_rows(TerminalBg::Dark, size.width, 10);
         buf.clear();
         renderer
             .draw_with(
@@ -578,12 +895,66 @@ mod tests {
             )
             .unwrap();
         parser.process(&buf);
-        assert_eq!("line 0", row_text(&parser, 0, 24));
-        assert_eq!("line 1", row_text(&parser, 1, 24));
-        assert_eq!("line 2", row_text(&parser, 2, 24));
-        assert_eq!("line 3", row_text(&parser, 3, 24));
-        assert_eq!("------------------------", row_text(&parser, 4, 24));
-        assert_eq!("  help  Show help", row_text(&parser, 5, 24));
-        assert_eq!(":he                  Bot", row_text(&parser, 6, 24));
+        assert_eq!("line 0", row_text(&parser, 0, 48));
+        assert_eq!("line 1", row_text(&parser, 1, 48));
+        assert_eq!("line 2", row_text(&parser, 2, 48));
+        assert_eq!("line 3", row_text(&parser, 3, 48));
+        assert_eq!("", row_text(&parser, 4, 48));
+        assert_eq!("", row_text(&parser, 5, 48));
+        assert_eq!("", row_text(&parser, 6, 48));
+        assert_eq!("", row_text(&parser, 7, 48));
+        assert_eq!(
+            "------------------------------------------------",
+            row_text(&parser, 8, 48)
+        );
+        assert_eq!("  help  Show help", row_text(&parser, 9, 48));
+        assert_eq!(
+            ":he                                          Bot",
+            row_text(&parser, 10, 48)
+        );
+    }
+
+    #[test]
+    fn test_command_widget_tab_completion() {
+        assert_eq!("", longest_common_prefix(&[]));
+        assert_eq!("help", longest_common_prefix(&["help"]));
+        assert_eq!("pr", longest_common_prefix(&["prev", "print"]));
+        assert_eq!("", longest_common_prefix(&["help", "prev"]));
+
+        // Tab with no selection and no common prefix is ignored.
+        let mut widget = CommandWidget::new();
+        assert_eq!(
+            PromptOutcome::Ignore,
+            widget.on_key(&press(KeyCode::Tab, KeyModifiers::NONE))
+        );
+        assert_eq!(":", widget.status_label());
+
+        // Tab with a selected completion populates it.
+        assert_eq!(
+            PromptOutcome::Editing,
+            widget.on_key(&press(KeyCode::Up, KeyModifiers::NONE))
+        );
+        assert_eq!(Some(6), widget.selected);
+        assert_eq!(
+            PromptOutcome::Editing,
+            widget.on_key(&press(KeyCode::Tab, KeyModifiers::NONE))
+        );
+        assert_eq!(":sl", widget.status_label());
+        assert_eq!(None, widget.selected);
+
+        // Tab with no selection and a unique prefix populates the common prefix.
+        let mut prefix_widget = CommandWidget::new();
+        prefix_widget.on_key(&press(KeyCode::Char('h'), KeyModifiers::NONE));
+        assert_eq!(
+            PromptOutcome::Editing,
+            prefix_widget.on_key(&press(KeyCode::Tab, KeyModifiers::NONE))
+        );
+        assert_eq!(":help", prefix_widget.status_label());
+        assert_eq!(None, prefix_widget.selected);
+        // Pressing Tab again when already equal to common prefix is ignored.
+        assert_eq!(
+            PromptOutcome::Ignore,
+            prefix_widget.on_key(&press(KeyCode::Tab, KeyModifiers::NONE))
+        );
     }
 }

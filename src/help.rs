@@ -25,7 +25,7 @@ Untracked files are listed after the stat.
 Navigation
 
   h              Show this help
-  :              Command line (:help, :prev, :next)
+  :              Command line (:help, :sl, :diff, :show, :goto, :prev, :next)
   q              Quit
   j, Down, Enter Scroll down
   k, Up          Scroll up
