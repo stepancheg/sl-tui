@@ -44,6 +44,15 @@ impl Prompt {
         self.prefix == '/'
     }
 
+    pub(crate) fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub(crate) fn set_query(&mut self, query: String) {
+        self.history_pos = None;
+        self.replace_query(query);
+    }
+
     pub(crate) fn status_label(&self) -> String {
         let mut label = String::new();
         label.push(self.prefix);
@@ -284,6 +293,7 @@ mod tests {
     use crossterm::event::KeyEventState;
     use crossterm::event::KeyModifiers;
 
+    use crate::render::bar::StatusBar;
     use crate::render::renderer::Renderer;
     use crate::search::prompt::Prompt;
     use crate::search::prompt::PromptOutcome;
@@ -323,9 +333,18 @@ mod tests {
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
         let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\nd\n"));
-        renderer.set_status_label(Some("/foo".to_owned()));
         let mut buf = Vec::new();
-        renderer.draw(&mut buf, &mut prev).unwrap();
+        renderer
+            .draw_with(
+                &mut buf,
+                &mut prev,
+                StatusBar {
+                    left: "/foo",
+                    ..StatusBar::EMPTY
+                },
+                &[],
+            )
+            .unwrap();
         let mut parser = vt_parser(3, 10);
         parser.process(&buf);
         let mut text = String::new();

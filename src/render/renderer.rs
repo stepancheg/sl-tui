@@ -7,7 +7,8 @@ use crate::diff::FileHeaderSpan;
 use crate::diff::FileKey;
 use crate::diff::file_header_index;
 use crate::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
-use crate::render::cursor::FrameCursor;
+use crate::render::bar::StatusBar;
+use crate::render::bar::compose_screen;
 use crate::render::frame::Frame;
 use crate::render::frame::FramePiece;
 use crate::render::frame::FrameRow;
@@ -16,7 +17,6 @@ use crate::terminal::height::Height;
 use crate::terminal::line::Line;
 use crate::terminal::line::compile_search;
 use crate::terminal::size::Size;
-use crate::terminal::style::Style;
 use crate::terminal::width::Width;
 use crate::terminal_bg::TerminalBg;
 use crate::theme::search_highlight;
@@ -33,24 +33,12 @@ pub(crate) struct LinePos {
     pub(crate) offset: usize,
 }
 
-/// Styled view of parsed lines.
+/// Scrollable styled view of parsed lines.
 pub(crate) struct Renderer {
     /// Top of the viewport in original-line coordinates.
     pos: LinePos,
     lines: LinesWithWrappedRowCount,
     terminal_bg: TerminalBg,
-    /// Left side of the status bar while a prompt or message is showing.
-    /// The right side is the viewport ruler (`Top` / `Bot` / `NN%`).
-    status_label: Option<String>,
-    /// Caret column in `status_label`. `None` means the end of the label.
-    status_caret: Option<u32>,
-    /// Persistent note drawn just left of the ruler (untracked count).
-    /// Kept across [`Renderer::set_status_label`] so search and context
-    /// messages do not hide it.
-    status_note: Option<String>,
-    /// Current diff mode, drawn left of the note and the ruler.
-    /// Kept across [`Renderer::set_status_label`] like [`Self::status_note`].
-    status_mode: Option<String>,
     /// Compiled search regex whose matches are drawn with a search highlight.
     highlight: Option<Highlight>,
     /// Bumped when body rows may have changed (`set_lines` / highlight).
@@ -106,10 +94,6 @@ impl Renderer {
             pos: LinePos::default(),
             lines: LinesWithWrappedRowCount::new(Vec::new(), size.width),
             terminal_bg,
-            status_label: None,
-            status_caret: None,
-            status_note: None,
-            status_mode: None,
             highlight: None,
             content_gen: 0,
             size,
@@ -152,44 +136,6 @@ impl Renderer {
 
     pub(crate) fn terminal_bg(&self) -> TerminalBg {
         self.terminal_bg
-    }
-
-    pub(crate) fn set_status_label(&mut self, label: Option<String>) {
-        self.status_label = label;
-        self.status_caret = None;
-    }
-
-    pub(crate) fn set_status_note(&mut self, note: Option<String>) {
-        self.status_note = note;
-    }
-
-    pub(crate) fn set_status_mode(&mut self, mode: Option<String>) {
-        self.status_mode = mode;
-    }
-
-    pub(crate) fn status_mode(&self) -> Option<&str> {
-        self.status_mode.as_deref()
-    }
-
-    /// Right-hand status cluster: optional mode, optional note, and the
-    /// ruler. The note is dropped first when the cluster would not fit;
-    /// the mode is dropped after that.
-    fn status_right(&self, ruler: &str) -> String {
-        compose_status_right(
-            self.status_mode.as_deref().unwrap_or(""),
-            self.status_note.as_deref().unwrap_or(""),
-            ruler,
-            self.size.width,
-        )
-    }
-
-    pub(crate) fn status_label(&self) -> Option<&str> {
-        self.status_label.as_deref()
-    }
-
-    pub(crate) fn set_prompt_status(&mut self, label: String, caret_cols: u32) {
-        self.status_label = Some(label);
-        self.status_caret = Some(caret_cols);
     }
 
     pub(crate) fn set_lines(&mut self, lines: Vec<Line>) {
@@ -590,17 +536,24 @@ impl Renderer {
         line_at_visual_row(self.lines.row_counts(), last)
     }
 
-    pub(crate) fn draw(
-        &mut self,
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn draw(&self, out: &mut impl Write, frames: &mut FrameRenderer) -> io::Result<()> {
+        self.draw_with(out, frames, StatusBar::EMPTY, &[])
+    }
+
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn draw_with(
+        &self,
         out: &mut impl Write,
         frames: &mut FrameRenderer,
+        bar: StatusBar<'_>,
+        overlay: &[FrameRow],
     ) -> io::Result<()> {
-        let frame = self.compose_frame();
+        let frame = self.compose_frame(bar, overlay);
         frames.render(out, frame)
     }
 
-    fn compose_frame(&self) -> Frame {
-        let size = self.size;
+    pub(crate) fn compose_frame(&self, bar: StatusBar<'_>, overlay: &[FrameRow]) -> Frame {
         let total = self.lines.total();
         let layout = self.view_layout();
         let start = cmp::min(layout.content_start.as_usize(), total);
@@ -612,38 +565,12 @@ impl Renderer {
             Some(_) => start,
         };
         let ruler = viewport_ruler(ruler_top, end, total);
-        let right = self.status_right(&ruler);
-        let right_cols = cmp::min(display_width(&right).0, size.width.0);
-        // Keep one column between the label and the right-hand cluster.
-        let label_cols = if right_cols == 0 {
-            size.width.0
+        let body_rows = if self.size.height.0 > 0 {
+            self.visible_rows(&layout)
         } else {
-            size.width.0.saturating_sub(right_cols).saturating_sub(1)
+            Vec::new()
         };
-        // Cursor only for an editable prompt (`/` / `?` / `:`), which sets a caret.
-        let show_cursor = self.status_caret.is_some();
-        let (label, caret) = match &self.status_label {
-            Some(label) => {
-                let caret = self.status_caret.unwrap_or_else(|| display_width(label).0);
-                fit_label_to_caret(label, Width(label_cols), caret)
-            }
-            None => (String::new(), 0),
-        };
-        let mut rows = Vec::new();
-        if size.height.0 > 0 {
-            let body_height = usize::try_from(content_height(size.height)).unwrap_or(0);
-            rows = self.visible_rows(&layout);
-            rows.truncate(body_height);
-            if let Some(last) = rows.last_mut() {
-                last.wraps_to_next = false;
-            }
-            while rows.len() < body_height {
-                rows.push(FrameRow::empty());
-            }
-            rows.push(bottom_bar_row(self.terminal_bg, size.width, &label, &right));
-        }
-        let cursor = frame_cursor_at(size, caret, show_cursor);
-        Frame { size, rows, cursor }
+        compose_screen(self.size, self.terminal_bg, body_rows, overlay, bar, &ruler)
     }
 
     fn viewport_top_row(&self) -> WrappedRow {
@@ -1014,109 +941,6 @@ struct ViewLayout {
     pin_header: Option<FileHeaderSpan>,
 }
 
-/// `mode` and `note` sit just left of `ruler` when they fit in `width`.
-/// Parts are separated by spaces. If the full cluster is too wide, the
-/// note is omitted first, then the mode.
-fn compose_status_right(mode: &str, note: &str, ruler: &str, width: Width) -> String {
-    let ruler_cols = display_width(ruler).0;
-    if ruler_cols >= width.0 {
-        return take_prefix_cols(ruler, width);
-    }
-    let both = join_status_parts(mode, note, ruler);
-    if display_width(&both).0 <= width.0 {
-        return both;
-    }
-    if !mode.is_empty() {
-        let mode_ruler = join_status_parts(mode, "", ruler);
-        if display_width(&mode_ruler).0 <= width.0 {
-            return mode_ruler;
-        }
-    }
-    if !note.is_empty() {
-        let note_ruler = join_status_parts("", note, ruler);
-        if display_width(&note_ruler).0 <= width.0 {
-            return note_ruler;
-        }
-    }
-    ruler.to_owned()
-}
-
-fn join_status_parts(mode: &str, note: &str, ruler: &str) -> String {
-    let mut s = String::new();
-    if !mode.is_empty() {
-        s.push_str(mode);
-    }
-    if !note.is_empty() {
-        if !s.is_empty() {
-            s.push(' ');
-        }
-        s.push_str(note);
-    }
-    if !ruler.is_empty() {
-        if !s.is_empty() {
-            // Two spaces between the mode and the ruler when they are
-            // adjacent. The untracked note keeps a single space.
-            if !mode.is_empty() {
-                if note.is_empty() {
-                    s.push_str("  ");
-                } else {
-                    s.push(' ');
-                }
-            } else {
-                s.push(' ');
-            }
-        }
-        s.push_str(ruler);
-    }
-    s
-}
-
-/// Bottom bar row: left-aligned status message or active prompt (`/` / `?` / `:`),
-/// right-aligned status cluster (mode, untracked note, and ruler).
-fn bottom_bar_row(terminal_bg: TerminalBg, width: Width, left: &str, right: &str) -> FrameRow {
-    if width == 0 {
-        return FrameRow::empty();
-    }
-    let mut text = String::new();
-    let right_cols = cmp::min(display_width(right).0, width.0);
-    let right = if display_width(right).0 > width.0 {
-        take_prefix_cols(right, width)
-    } else {
-        right.to_owned()
-    };
-    let left_cols = display_width(left).0;
-    let mut cols = Width(0);
-    if left_cols + right_cols <= width.0 {
-        text.push_str(left);
-        cols += Width(left_cols);
-    } else if right_cols < width.0 {
-        let room = width.0 - right_cols - 1;
-        let fitted = take_prefix_cols(left, Width(room));
-        text.push_str(&fitted);
-        cols += display_width(&fitted);
-    }
-    let pad_until = Width(width.0.saturating_sub(right_cols));
-    while cols < pad_until {
-        text.push(' ');
-        cols += Width(1);
-    }
-    text.push_str(&right);
-    let mut style = Style::plain();
-    style.bg = Some(terminal_bg.row_highlight());
-    let mut pieces = Vec::new();
-    pieces.push(FramePiece {
-        style,
-        text,
-        link: None,
-    });
-    FrameRow {
-        pieces,
-        width,
-        wraps_to_next: false,
-        fill_eol: false,
-    }
-}
-
 /// Nvim-style ruler for the viewport: `Top`, `Bot`, or a percent.
 /// Always three columns (`Top`, `Bot`, ` 5%`, `50%`) so the mode
 /// label to its left does not shift while scrolling.
@@ -1132,75 +956,6 @@ fn viewport_ruler(top: usize, end: usize, total: usize) -> String {
     let pct = (end as u64 * 100 / total as u64) as u32;
     let pct = cmp::min(cmp::max(pct, 1), 99);
     format!("{pct:>2}%")
-}
-
-fn display_width(s: &str) -> Width {
-    let mut cols = 0u32;
-    for c in s.chars() {
-        cols = cols.saturating_add(char_width(c));
-    }
-    Width(cols)
-}
-
-fn char_width(c: char) -> u32 {
-    Width::of_char(c).0
-}
-
-fn take_prefix_cols(s: &str, width: Width) -> String {
-    let mut out = String::new();
-    let mut cols = Width(0);
-    for c in s.chars() {
-        let w = Width(char_width(c));
-        if cols + w > width {
-            break;
-        }
-        out.push(c);
-        cols += w;
-    }
-    out
-}
-
-/// Visible slice of `label` that keeps the caret on screen, and the caret
-/// column within that slice.
-fn fit_label_to_caret(label: &str, width: Width, caret_cols: u32) -> (String, u32) {
-    let total = display_width(label).0;
-    if width == 0 {
-        return (String::new(), 0);
-    }
-    if total <= width.0 {
-        return (label.to_owned(), caret_cols.min(total));
-    }
-    let caret = caret_cols.min(total);
-    // Keep the caret inside a `width`-column window. Prefer showing the
-    // text before the caret (caret near the right edge).
-    let mut start = caret.saturating_sub(width.0.saturating_sub(1));
-    if start + width.0 > total {
-        start = total - width.0;
-    }
-    let visible = slice_cols(label, start, width.0);
-    (visible, caret - start)
-}
-
-fn slice_cols(s: &str, skip_cols: u32, max_cols: u32) -> String {
-    let mut out = String::new();
-    let mut skipped = 0u32;
-    let mut taken = 0u32;
-    for c in s.chars() {
-        let w = char_width(c);
-        if skipped < skip_cols {
-            // Drop whole characters until we have skipped enough columns.
-            // A double-width char that would overshoot the skip is dropped too
-            // so the window stays on a character boundary.
-            skipped = skipped.saturating_add(w);
-            continue;
-        }
-        if taken + w > max_cols {
-            break;
-        }
-        out.push(c);
-        taken += w;
-    }
-    out
 }
 
 fn line_byte_len(line: &Line) -> usize {
@@ -1481,27 +1236,6 @@ pub(crate) fn terminal_size() -> io::Result<Size> {
     })
 }
 
-fn frame_cursor_at(size: Size, caret: u32, show_cursor: bool) -> FrameCursor {
-    if !show_cursor {
-        return FrameCursor::Hidden;
-    }
-    if size.height.0 == 0 || size.width == 0 {
-        return FrameCursor::Hidden;
-    }
-    let Ok(row) = u16::try_from(size.height.0 - 1) else {
-        return FrameCursor::Hidden;
-    };
-    let col = if caret < size.width.0 {
-        caret
-    } else {
-        size.width.0.saturating_sub(1)
-    };
-    let Ok(col) = u16::try_from(col) else {
-        return FrameCursor::Hidden;
-    };
-    FrameCursor::At { col, row }
-}
-
 #[cfg(test)]
 mod tests {
     use std::cmp;
@@ -1509,6 +1243,7 @@ mod tests {
 
     use crate::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
     use crate::lines_with_wrapped_row_count::line_visual_row_count;
+    use crate::render::bar::StatusBar;
     use crate::render::renderer::Renderer;
     use crate::render::renderer::line_visual_rows;
     use crate::render::renderer::viewport_ruler;
@@ -1905,20 +1640,22 @@ diff --git a/foo b/foo
 ";
         let output = crate::diff::parse_diff(input);
         let files = output.files();
-        let width = crate::terminal::width::Width(40);
+        let width = Width(40);
         let lines = crate::diff::file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &[]);
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 10));
         let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(lines);
-        renderer.set_status_label(Some(String::from("Enter: go to file")));
+        let bar = StatusBar {
+            left: "Enter: go to file",
+            ..StatusBar::EMPTY
+        };
         let mut buf = Vec::new();
-        renderer.draw(&mut buf, &mut prev).unwrap();
+        renderer.draw_with(&mut buf, &mut prev, bar, &[]).unwrap();
         assert_eq!(false, buf.is_empty());
         buf.clear();
         let again = crate::diff::file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &[]);
         renderer.set_lines(again);
-        renderer.set_status_label(Some(String::from("Enter: go to file")));
-        renderer.draw(&mut buf, &mut prev).unwrap();
+        renderer.draw_with(&mut buf, &mut prev, bar, &[]).unwrap();
         assert_eq!(true, buf.is_empty());
     }
 
@@ -1990,17 +1727,36 @@ diff --git a/foo b/foo
         let mut renderer = Renderer::new(TerminalBg::Dark, size(28, 2));
         let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\n"));
-        renderer.set_status_note(Some(String::from("3 untracked")));
         let mut buf = Vec::new();
-        renderer.draw(&mut buf, &mut prev).unwrap();
+        renderer
+            .draw_with(
+                &mut buf,
+                &mut prev,
+                StatusBar {
+                    note: "3 untracked",
+                    ..StatusBar::EMPTY
+                },
+                &[],
+            )
+            .unwrap();
         let mut parser = vt_parser(2, 28);
         parser.process(&buf);
         // Right-aligned: note, space, ruler. "3 untracked Bot" is 15 cols.
         assert_eq!("             3 untracked Bot", row_text(&parser, 1, 28));
         // A left-hand label stays on the left; the note stays by the ruler.
-        renderer.set_status_label(Some(String::from("context 3")));
         buf.clear();
-        renderer.draw(&mut buf, &mut prev).unwrap();
+        renderer
+            .draw_with(
+                &mut buf,
+                &mut prev,
+                StatusBar {
+                    left: "context 3",
+                    note: "3 untracked",
+                    ..StatusBar::EMPTY
+                },
+                &[],
+            )
+            .unwrap();
         let mut parser = vt_parser(2, 28);
         parser.process(&buf);
         assert_eq!("context 3    3 untracked Bot", row_text(&parser, 1, 28));
@@ -2011,10 +1767,13 @@ diff --git a/foo b/foo
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 2));
         let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\n"));
-        renderer.set_status_mode(Some(String::from("diff -c .")));
-        renderer.set_status_note(Some(String::from("3 untracked")));
+        let bar = StatusBar {
+            mode: "diff -c .",
+            note: "3 untracked",
+            ..StatusBar::EMPTY
+        };
         let mut buf = Vec::new();
-        renderer.draw(&mut buf, &mut prev).unwrap();
+        renderer.draw_with(&mut buf, &mut prev, bar, &[]).unwrap();
         let mut parser = vt_parser(2, 40);
         parser.process(&buf);
         // mode, note, ruler, right-aligned.
@@ -2026,7 +1785,7 @@ diff --git a/foo b/foo
         // "diff -c . Bot" is 13 cols; "diff -c . 3 untracked Bot" is 25.
         renderer.update_size(size(16, 2));
         buf.clear();
-        renderer.draw(&mut buf, &mut prev).unwrap();
+        renderer.draw_with(&mut buf, &mut prev, bar, &[]).unwrap();
         let mut parser = vt_parser(2, 16);
         parser.process(&buf);
         assert_eq!("  diff -c .  Bot", row_text(&parser, 1, 16));
@@ -2058,8 +1817,18 @@ diff --git a/foo b/foo
         renderer.draw(&mut buf, &mut prev).unwrap();
         assert_eq!(true, buf.windows(4).any(|w| w == b"\x1b[2J"));
         buf.clear();
-        renderer.set_prompt_status("/hi".to_owned(), 3);
-        renderer.draw(&mut buf, &mut prev).unwrap();
+        renderer
+            .draw_with(
+                &mut buf,
+                &mut prev,
+                StatusBar {
+                    left: "/hi",
+                    caret: Some(3),
+                    ..StatusBar::EMPTY
+                },
+                &[],
+            )
+            .unwrap();
         assert_eq!(false, buf.is_empty());
         assert_eq!(false, buf.windows(4).any(|w| w == b"\x1b[2J"));
         assert_eq!(true, buf.windows(3).any(|w| w == b"/hi"));
