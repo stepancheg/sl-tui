@@ -1637,7 +1637,9 @@ diff --git a/foo b/foo
         let output = crate::diff::parse_diff(input);
         let files = output.files();
         let width = Width(40);
-        let lines = crate::diff::file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &[]);
+        let empty_commit = crate::diff::CommitPreamble::empty();
+        let lines =
+            crate::diff::file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &empty_commit);
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 10));
         let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(lines);
@@ -1649,7 +1651,8 @@ diff --git a/foo b/foo
         renderer.draw_with(&mut buf, &mut prev, bar, &[]).unwrap();
         assert_eq!(false, buf.is_empty());
         buf.clear();
-        let again = crate::diff::file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &[]);
+        let again =
+            crate::diff::file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &empty_commit);
         renderer.set_lines(again);
         renderer.draw_with(&mut buf, &mut prev, bar, &[]).unwrap();
         assert_eq!(true, buf.is_empty());

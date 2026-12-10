@@ -297,14 +297,28 @@ pub(crate) fn commit_description_lines(preamble: &[String]) -> Vec<String> {
         return Vec::new();
     };
     let mut body = Vec::new();
-    for line in &preamble[start..] {
-        if let Some(rest) = line.strip_prefix("    ") {
+    let mut i = start;
+    while i < preamble.len() {
+        if let Some(rest) = preamble[i].strip_prefix("    ") {
             body.push(rest.to_owned());
+            i += 1;
         } else {
             break;
         }
     }
     trim_trailing_blank_lines(&mut body);
+    let mut extra: Vec<String> = preamble[i..]
+        .iter()
+        .skip_while(|line| line.is_empty())
+        .cloned()
+        .collect();
+    trim_trailing_blank_lines(&mut extra);
+    if !extra.is_empty() {
+        if !body.is_empty() {
+            body.push(String::new());
+        }
+        body.extend(extra);
+    }
     body
 }
 
@@ -317,13 +331,81 @@ fn trim_trailing_blank_lines(lines: &mut Vec<String>) {
     }
 }
 
-/// How many list rows [`file_list_lines`] prepends for `description`.
-pub(crate) fn file_list_description_rows(description: &[String]) -> usize {
-    if description.is_empty() {
-        return 0;
+/// Commit header metadata (`commit:`, `user:`/`Author:`, `date:`/`Date:`)
+/// and description taken from a `git log -1 -p` / `sl log --patch` preamble.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CommitPreamble {
+    pub(crate) header: Vec<String>,
+    pub(crate) description: Vec<String>,
+}
+
+impl CommitPreamble {
+    pub(crate) fn empty() -> CommitPreamble {
+        CommitPreamble {
+            header: Vec::new(),
+            description: Vec::new(),
+        }
     }
-    // The message, then a blank line before the stat.
-    description.len().saturating_add(1)
+
+    pub(crate) fn from_preamble(preamble: &[String]) -> CommitPreamble {
+        CommitPreamble {
+            header: commit_header_lines(preamble),
+            description: commit_description_lines(preamble),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.header.is_empty() && self.description.is_empty()
+    }
+
+    /// How many list rows [`file_list_lines`] prepends before the first file row.
+    pub(crate) fn row_count(&self) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        let mut count = self.header.len().saturating_add(self.description.len());
+        if !self.header.is_empty() && !self.description.is_empty() {
+            count = count.saturating_add(1);
+        }
+        count.saturating_add(1)
+    }
+}
+
+/// Commit header lines (`commit:`, `user:`/`Author:`, `date:`/`Date:`)
+/// taken from a `git log -1 -p` / `sl log --patch` preamble.
+/// Drops `files:` lines and trailing blanks.
+pub(crate) fn commit_header_lines(preamble: &[String]) -> Vec<String> {
+    if preamble.is_empty() {
+        return Vec::new();
+    }
+    let head = preamble[0].as_str();
+    let sl_header = head.starts_with("commit:");
+    let git_header = head.starts_with("commit ");
+    if !sl_header && !git_header {
+        return Vec::new();
+    }
+    let mut header = Vec::new();
+    if sl_header {
+        for line in preamble {
+            let trimmed = line.trim_end();
+            if trimmed == "description:" || trimmed.starts_with("description:") {
+                break;
+            }
+            if trimmed.starts_with("files:") {
+                continue;
+            }
+            header.push(trimmed.to_owned());
+        }
+    } else {
+        for line in preamble {
+            if line.starts_with("    ") {
+                break;
+            }
+            header.push(line.trim_end().to_owned());
+        }
+    }
+    trim_trailing_blank_lines(&mut header);
+    header
 }
 
 pub(crate) fn file_list_lines(
@@ -332,10 +414,16 @@ pub(crate) fn file_list_lines(
     selected: usize,
     terminal_bg: crate::terminal_bg::TerminalBg,
     width: crate::terminal::width::Width,
-    description: &[String],
+    commit: &CommitPreamble,
 ) -> Vec<Line> {
     let mut lines = Vec::new();
-    for (i, text) in description.iter().enumerate() {
+    for text in &commit.header {
+        lines.push(Line::from_styled(text, Style::plain()));
+    }
+    if !commit.header.is_empty() && !commit.description.is_empty() {
+        lines.push(Line::from_styled("", Style::plain()));
+    }
+    for (i, text) in commit.description.iter().enumerate() {
         let style = if i == 0 {
             diff_file_header_style()
         } else {
@@ -343,7 +431,7 @@ pub(crate) fn file_list_lines(
         };
         lines.push(Line::from_styled(text, style));
     }
-    if !description.is_empty() {
+    if !commit.is_empty() {
         lines.push(Line::from_styled("", Style::plain()));
     }
     if files.is_empty() {
@@ -1670,7 +1758,7 @@ diff --git a/bar b/bar
             1,
             crate::terminal_bg::TerminalBg::Dark,
             crate::terminal::width::Width(40),
-            &[],
+            &crate::diff::CommitPreamble::empty(),
         );
         assert_eq!(2, lines.len());
         // git --stat: paths padded so `|` aligns, then the change count
@@ -1753,7 +1841,7 @@ diff --git a/much/longer/path.rs b/much/longer/path.rs
             0,
             crate::terminal_bg::TerminalBg::Dark,
             crate::terminal::width::Width(60),
-            &[],
+            &crate::diff::CommitPreamble::empty(),
         );
         let a = lines[0].plain_text();
         let b = lines[1].plain_text();
@@ -1782,7 +1870,7 @@ diff --git a/foo b/foo
             2,
             crate::terminal_bg::TerminalBg::Dark,
             crate::terminal::width::Width(48),
-            &[],
+            &crate::diff::CommitPreamble::empty(),
         );
         assert_eq!(3, lines.len());
         let stat = lines[0].plain_text();
@@ -1829,7 +1917,7 @@ diff --git a/foo b/foo
             1,
             crate::terminal_bg::TerminalBg::Dark,
             crate::terminal::width::Width(40),
-            &[],
+            &crate::diff::CommitPreamble::empty(),
         );
         let b = crate::diff::file_list_lines(
             &files,
@@ -1837,7 +1925,7 @@ diff --git a/foo b/foo
             1,
             crate::terminal_bg::TerminalBg::Dark,
             crate::terminal::width::Width(40),
-            &[],
+            &crate::diff::CommitPreamble::empty(),
         );
         assert_eq!(a, b);
     }
@@ -1850,7 +1938,7 @@ diff --git a/foo b/foo
             0,
             crate::terminal_bg::TerminalBg::Dark,
             crate::terminal::width::Width(40),
-            &[],
+            &crate::diff::CommitPreamble::empty(),
         );
         assert_eq!(2, lines.len());
         assert_eq!(true, lines[0].plain_text().starts_with("> a.txt"));
@@ -1867,7 +1955,7 @@ diff --git a/foo b/foo
             0,
             crate::terminal_bg::TerminalBg::Dark,
             crate::terminal::width::Width(40),
-            &[],
+            &crate::diff::CommitPreamble::empty(),
         );
         assert_eq!(1, empty.len());
         assert_eq!("(no files)", empty[0].plain_text());
@@ -1929,23 +2017,43 @@ diff --git a/foo b/foo
 ";
         let output = parse_diff(input);
         let files = output.files();
-        let desc = vec![String::from("subject line"), String::from("body paragraph")];
+        let preamble = owned_lines(&[
+            "commit:      c4f82db4495f",
+            "user:        T <t@e>",
+            "date:        Tue Nov 17 20:17:16 2026 +0000",
+            "description:",
+            "subject line",
+            "body paragraph",
+        ]);
+        let commit = crate::diff::CommitPreamble::from_preamble(&preamble);
+        assert_eq!(
+            owned_lines(&[
+                "commit:      c4f82db4495f",
+                "user:        T <t@e>",
+                "date:        Tue Nov 17 20:17:16 2026 +0000",
+            ]),
+            commit.header
+        );
         let lines = crate::diff::file_list_lines(
             &files,
             &[],
             0,
             crate::terminal_bg::TerminalBg::Dark,
             crate::terminal::width::Width(40),
-            &desc,
+            &commit,
         );
+        assert_eq!(commit.row_count() + 1, lines.len());
+        assert_eq!("commit:      c4f82db4495f", lines[0].plain_text());
+        assert_eq!("user:        T <t@e>", lines[1].plain_text());
         assert_eq!(
-            crate::diff::file_list_description_rows(&desc) + 1,
-            lines.len()
+            "date:        Tue Nov 17 20:17:16 2026 +0000",
+            lines[2].plain_text()
         );
-        assert_eq!("subject line", lines[0].plain_text());
-        assert_eq!("body paragraph", lines[1].plain_text());
-        assert_eq!("", lines[2].plain_text());
-        assert_eq!(true, lines[3].plain_text().starts_with("> foo"));
+        assert_eq!("", lines[3].plain_text());
+        assert_eq!("subject line", lines[4].plain_text());
+        assert_eq!("body paragraph", lines[5].plain_text());
+        assert_eq!("", lines[6].plain_text());
+        assert_eq!(true, lines[7].plain_text().starts_with("> foo"));
     }
 
     #[test]

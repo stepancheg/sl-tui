@@ -18,6 +18,28 @@ pub(crate) fn sl_diff_command(context: u32, rev: Option<&str>) -> Vec<String> {
     cmd
 }
 
+// Newlines in the template are real newlines; sl accepts that.
+const SL_COMMIT_HEADER_TEMPLATE: &str = "\
+commit:      {node|short}
+user:        {author}
+date:        {date|isodate}
+description:
+{desc}
+
+";
+
+/// Commit header and description for one commit, without a patch.
+pub(crate) fn sl_commit_header_command(commit: &str) -> Vec<String> {
+    vec![
+        String::from("sl"),
+        String::from("log"),
+        String::from("-r"),
+        commit.to_owned(),
+        String::from("-T"),
+        String::from(SL_COMMIT_HEADER_TEMPLATE),
+    ]
+}
+
 /// Commit message and diff introduced by one commit.
 ///
 /// `sl log -r REV --patch`, not `sl show`: show's header includes a
@@ -27,15 +49,6 @@ pub(crate) fn sl_diff_command(context: u32, rev: Option<&str>) -> Vec<String> {
 /// function on the hunk header. The sl default is off; the TUI
 /// always wants it.
 pub(crate) fn sl_commit_diff_command(context: u32, commit: &str) -> Vec<String> {
-    // Newlines in the template are real newlines; sl accepts that.
-    let template = "\
-commit:      {node|short}
-user:        {author}
-date:        {date|isodate}
-description:
-{desc}
-
-";
     vec![
         String::from("sl"),
         String::from("log"),
@@ -47,7 +60,7 @@ description:
         String::from("--config"),
         String::from("diff.showfunc=true"),
         String::from("-T"),
-        String::from(template),
+        String::from(SL_COMMIT_HEADER_TEMPLATE),
     ]
 }
 

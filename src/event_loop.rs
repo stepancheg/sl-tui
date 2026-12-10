@@ -28,9 +28,8 @@ use crate::command::CommandWidget;
 use crate::command::DiffTarget;
 use crate::command::UNKNOWN_COMMAND_PREFIX;
 use crate::command::parse_command;
+use crate::diff::CommitPreamble;
 use crate::diff::DiffOutput;
-use crate::diff::commit_description_lines;
-use crate::diff::file_list_description_rows;
 use crate::diff::file_list_lines;
 use crate::help::help_lines;
 use crate::render::bar::StatusBar;
@@ -814,6 +813,7 @@ impl EventLoop {
             return self.close_command(back, out);
         };
         let spec = match target {
+            DiffTarget::Default => CaptureSpec::Live { tool, rev: None },
             DiffTarget::Rev(rev) => CaptureSpec::Live {
                 tool,
                 rev: Some(rev),
@@ -1088,21 +1088,29 @@ impl EventLoop {
         Ok(KeyResult::Continue)
     }
 
-    /// Commit message for the stat page, only in `-c` / show-commit mode.
-    fn stat_commit_description(&self) -> Vec<String> {
-        let commit_mode = match self.spec.lock() {
-            Ok(spec) => matches!(*spec, CaptureSpec::Commit { .. }),
-            Err(err) => matches!(*err.into_inner(), CaptureSpec::Commit { .. }),
+    /// Commit header and message for the stat page, in `-c` / show-commit
+    /// and `diff -r prev` modes.
+    fn stat_commit_preamble(&self) -> CommitPreamble {
+        let show_preamble = match self.spec.lock() {
+            Ok(spec) => {
+                matches!(*spec, CaptureSpec::Commit { .. })
+                    || spec.view_kind() == Some(DiffViewKind::RevPrev)
+            }
+            Err(err) => {
+                let spec = err.into_inner();
+                matches!(*spec, CaptureSpec::Commit { .. })
+                    || spec.view_kind() == Some(DiffViewKind::RevPrev)
+            }
         };
-        if !commit_mode {
-            return Vec::new();
+        if !show_preamble {
+            return CommitPreamble::empty();
         }
-        commit_description_lines(&self.output.preamble_lines())
+        CommitPreamble::from_preamble(&self.output.preamble_lines())
     }
 
     fn file_list_selected_below_viewport(&self) -> bool {
-        let description = self.stat_commit_description();
-        let row = file_list_description_rows(&description).saturating_add(self.file_list_index);
+        let preamble = self.stat_commit_preamble();
+        let row = preamble.row_count().saturating_add(self.file_list_index);
         row > self.help_renderer.bottom_line_index()
     }
 
@@ -1140,14 +1148,14 @@ impl EventLoop {
         } else if self.file_list_index >= n {
             self.file_list_index = n - 1;
         }
-        let description = self.stat_commit_description();
+        let preamble = self.stat_commit_preamble();
         let lines = file_list_lines(
             &files,
             untracked,
             self.file_list_index,
             self.help_renderer.terminal_bg(),
             self.size.width,
-            &description,
+            &preamble,
         );
         let same_lines = self.help_renderer.lines() == lines.as_slice();
         if !same_lines {
@@ -1155,8 +1163,7 @@ impl EventLoop {
         }
         match scroll {
             FileListScroll::EnsureSelected if force || !same_lines => {
-                let row =
-                    file_list_description_rows(&description).saturating_add(self.file_list_index);
+                let row = preamble.row_count().saturating_add(self.file_list_index);
                 self.help_renderer.ensure_line_visible(row);
             }
             FileListScroll::EnsureSelected => {}

@@ -203,6 +203,11 @@ async fn main() -> anyhow::Result<()> {
     let context = Arc::new(AtomicU32::new(initial_context(&args).min(MAX_CONTEXT)));
     let history = History::load_from_home().await;
 
+    install_panic_hook();
+    // Query before running the initial command or entering raw mode so
+    // queued user keypresses do not interfere with the OSC 11 response.
+    let terminal_bg = query_terminal_bg();
+
     // Capture the first snapshot on the primary screen so the alternate
     // screen is not shown empty while the command runs.
     let (output_tx, mut output_rx) = mpsc::channel(1);
@@ -219,9 +224,6 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     };
 
-    install_panic_hook();
-    // Query before raw mode; the color query reads a terminal response.
-    let terminal_bg = query_terminal_bg();
     let _guard = TerminalGuard::enter_alt_mode()?;
     let size = terminal_size()?;
 

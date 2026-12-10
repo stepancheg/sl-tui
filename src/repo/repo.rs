@@ -6,9 +6,11 @@ use anyhow::anyhow;
 use anyhow::bail;
 
 use crate::repo::git::git_commit_diff_command;
+use crate::repo::git::git_commit_header_command;
 use crate::repo::git::git_diff_command;
 use crate::repo::git::git_untracked_command;
 use crate::repo::sl::command::sl_commit_diff_command;
+use crate::repo::sl::command::sl_commit_header_command;
 use crate::repo::sl::command::sl_diff_command;
 use crate::repo::sl::command::sl_untracked_command;
 
@@ -53,6 +55,15 @@ pub(crate) fn command_for_tool(
             DiffTool::Sl => sl_diff_command(context, rev),
             DiffTool::Git => git_diff_command(context, rev),
         },
+    }
+}
+
+/// Commit header and description without a patch, for prepending to
+/// `diff -r prev`.
+pub(crate) fn commit_header_command_for_tool(tool: DiffTool, commit: &str) -> Vec<String> {
+    match tool {
+        DiffTool::Sl => sl_commit_header_command(commit),
+        DiffTool::Git => git_commit_header_command(commit),
     }
 }
 

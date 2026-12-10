@@ -20,6 +20,7 @@ use crate::diff::DiffOutput;
 use crate::diff::parse_diff;
 use crate::repo::repo::DiffTool;
 use crate::repo::repo::command_for_tool;
+use crate::repo::repo::commit_header_command_for_tool;
 use crate::repo::repo::parse_untracked_paths;
 use crate::repo::repo::untracked_command_for_tool;
 use crate::util::notify_pair::NotifyRx;
@@ -327,6 +328,35 @@ impl CaptureSpec {
             CaptureSpec::Fixed { command } => command.clone(),
         }
     }
+
+    /// Optional commit-header command to prepend before the diff output.
+    /// Used by `diff -r prev` so the current commit title and message appear
+    /// above the combined commit + uncommitted diff.
+    fn preamble_command(&self) -> Option<Vec<String>> {
+        if self.view_kind() != Some(DiffViewKind::RevPrev) {
+            return None;
+        }
+        let CaptureSpec::Live { tool, .. } = self else {
+            return None;
+        };
+        Some(commit_header_command_for_tool(
+            *tool,
+            current_commit_rev(*tool),
+        ))
+    }
+}
+
+const UNCOMMITTED_INCLUDED_NOTE: &str = "(includes uncommitted changes)";
+
+fn prepend_rev_prev_header(mut header: Vec<u8>, diff: Vec<u8>) -> Vec<u8> {
+    while header.last() == Some(&b'\n') {
+        header.pop();
+    }
+    header.extend_from_slice(b"\n\n");
+    header.extend_from_slice(UNCOMMITTED_INCLUDED_NOTE.as_bytes());
+    header.extend_from_slice(b"\n\n");
+    header.extend_from_slice(&diff);
+    header
 }
 
 /// Capture in a loop, sending each snapshot on `tx`.
@@ -353,16 +383,34 @@ pub(crate) async fn capture_command_output_loop(
         let live = spec.is_live();
         let command = spec.command(context.load(Ordering::SeqCst));
         let outcome = capture_command_output_interruptible(&command, Some(&refresh)).await;
-        let diff = match outcome {
+        let (diff, diff_ok) = match outcome {
             Ok(CaptureOutcome::Interrupted) => {
                 force_send = true;
                 continue;
             }
-            Ok(CaptureOutcome::Done { bytes, .. }) => CachedDiff::Bytes(bytes),
+            Ok(CaptureOutcome::Done { bytes, success }) => (CachedDiff::Bytes(bytes), success),
             Err(err) => {
                 let text = format!("error: {err:?}");
-                CachedDiff::Error(text)
+                (CachedDiff::Error(text), false)
             }
+        };
+        let diff = match (diff, diff_ok, spec.preamble_command()) {
+            (CachedDiff::Bytes(diff_bytes), true, Some(header_cmd)) => {
+                match capture_stdout_interruptible(&header_cmd, Some(&refresh)).await {
+                    Ok(CaptureOutcome::Interrupted) => {
+                        force_send = true;
+                        continue;
+                    }
+                    Ok(CaptureOutcome::Done {
+                        bytes: header_bytes,
+                        success: true,
+                    }) if !header_bytes.is_empty() => {
+                        CachedDiff::Bytes(prepend_rev_prev_header(header_bytes, diff_bytes))
+                    }
+                    _ => CachedDiff::Bytes(diff_bytes),
+                }
+            }
+            (diff, _, _) => diff,
         };
         // A failed listing leaves the diff without untracked paths.
         // An interrupt restarts the whole snapshot so the count matches it.
@@ -553,8 +601,14 @@ mod tests {
     use tokio::net::unix::pipe;
 
     use crate::capture::CaptureOutcome;
+    use crate::capture::CaptureSpec;
+    use crate::capture::DiffViewKind;
     use crate::capture::capture_command_output_interruptible;
     use crate::capture::drain_nonblocking;
+    use crate::capture::prepend_rev_prev_header;
+    use crate::diff::commit_description_lines;
+    use crate::diff::parse_diff;
+    use crate::repo::repo::DiffTool;
 
     async fn capture_command_output(command: &[String]) -> anyhow::Result<Vec<u8>> {
         match capture_command_output_interruptible(command, None).await? {
@@ -715,6 +769,42 @@ mod tests {
             crate::capture::untracked_paths(&crate::capture::CachedUntracked::Ok(
                 b"b\0a\0".to_vec()
             ))
+        );
+    }
+
+    #[test]
+    fn test_rev_prev_preamble_includes_commit_header_and_uncommitted_note() {
+        let sl_prev = CaptureSpec::for_kind(DiffTool::Sl, DiffViewKind::RevPrev);
+        assert_eq!(true, sl_prev.preamble_command().is_some());
+        let sl_default = CaptureSpec::for_kind(DiffTool::Sl, DiffViewKind::Default);
+        assert_eq!(None, sl_default.preamble_command());
+        let sl_change = CaptureSpec::for_kind(DiffTool::Sl, DiffViewKind::ChangeCurrent);
+        assert_eq!(None, sl_change.preamble_command());
+
+        let sl_header = b"commit:      0123456789ab\nuser:        Test\ndate:        2026-01-01\ndescription:\nSubject line\n\n".to_vec();
+        let diff = b"diff --git a/foo b/foo\n--- a/foo\n+++ b/foo\n@@ -1 +1 @@\n-a\n+b\n".to_vec();
+        let combined = prepend_rev_prev_header(sl_header, diff.clone());
+        let parsed = parse_diff(&combined);
+        assert_eq!(
+            vec![
+                String::from("Subject line"),
+                String::new(),
+                String::from("(includes uncommitted changes)"),
+            ],
+            commit_description_lines(&parsed.preamble_lines())
+        );
+
+        let git_header =
+            b"commit 0123456789ab\nAuthor: Test\nDate:   2026-01-01\n\n    Subject line\n".to_vec();
+        let combined_git = prepend_rev_prev_header(git_header, diff);
+        let parsed_git = parse_diff(&combined_git);
+        assert_eq!(
+            vec![
+                String::from("Subject line"),
+                String::new(),
+                String::from("(includes uncommitted changes)"),
+            ],
+            commit_description_lines(&parsed_git.preamble_lines())
         );
     }
 

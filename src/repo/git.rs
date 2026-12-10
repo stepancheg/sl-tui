@@ -1,3 +1,14 @@
+/// Commit header and message for one commit, without a patch.
+pub(crate) fn git_commit_header_command(commit: &str) -> Vec<String> {
+    vec![
+        String::from("git"),
+        String::from("log"),
+        String::from("-1"),
+        String::from("--no-patch"),
+        commit.to_owned(),
+    ]
+}
+
 /// Commit message and diff introduced by one commit (`git log -1 -p`).
 ///
 /// Same patch as `git show`: the message, then the diff, including a

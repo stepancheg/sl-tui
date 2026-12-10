@@ -20,6 +20,7 @@ pub(crate) const UNKNOWN_COMMAND_PREFIX: &str = "unknown command: ";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DiffTarget {
+    Default,
     Rev(String),
     Change(String),
 }
@@ -44,7 +45,7 @@ struct CommandSpec {
 const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "diff",
-        description: "Open diff (-r <rev> | -c <rev>) [--stat]",
+        description: "Open diff [-r <rev> | -c <rev>] [--stat]",
     },
     CommandSpec {
         name: "goto",
@@ -89,7 +90,7 @@ pub(crate) fn parse_command(input: &str) -> CommandParse {
         None => (trimmed, ""),
     };
     match name {
-        "diff" => match parse_diff_command(rest) {
+        "diff" | "di" => match parse_diff_command(rest) {
             Ok(cmd) => CommandParse::Command(cmd),
             Err(err) => CommandParse::Error(err),
         },
@@ -151,7 +152,10 @@ fn parse_diff_command(rest: &str) -> Result<Command, String> {
     }
     match (rev, change) {
         (Some(_), Some(_)) => Err(String::from("diff: -r and -c cannot be used together")),
-        (None, None) => Err(String::from("diff: pass -r <rev> or -c <rev>")),
+        (None, None) => Ok(Command::Diff {
+            target: DiffTarget::Default,
+            stat,
+        }),
         (Some(rev), None) => Ok(Command::Diff {
             target: DiffTarget::Rev(rev),
             stat,
@@ -567,11 +571,31 @@ mod tests {
             parse_command("diff -c . --stat")
         );
         assert_eq!(
-            CommandParse::Error(String::from("diff: pass -r <rev> or -c <rev>")),
+            CommandParse::Command(Command::Diff {
+                target: DiffTarget::Default,
+                stat: false,
+            }),
             parse_command("diff")
         );
         assert_eq!(
-            CommandParse::Error(String::from("diff: pass -r <rev> or -c <rev>")),
+            CommandParse::Command(Command::Diff {
+                target: DiffTarget::Default,
+                stat: false,
+            }),
+            parse_command("di")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Diff {
+                target: DiffTarget::Rev(String::from("prev")),
+                stat: true,
+            }),
+            parse_command("di -r prev --stat")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Diff {
+                target: DiffTarget::Default,
+                stat: true,
+            }),
             parse_command("diff --stat")
         );
         assert_eq!(
@@ -842,7 +866,7 @@ mod tests {
             row_text(&parser, 2, 48)
         );
         assert_eq!(
-            "> diff  Open diff (-r <rev> | -c <rev>) [--stat]",
+            "> diff  Open diff [-r <rev> | -c <rev>] [--stat]",
             row_text(&parser, 3, 48)
         );
         assert_eq!("  goto  Run sl goto [rev]", row_text(&parser, 4, 48));
