@@ -89,8 +89,8 @@ pub(crate) fn parse_command(input: &str) -> CommandParse {
         Some(i) => (&trimmed[..i], trimmed[i..].trim()),
         None => (trimmed, ""),
     };
-    match name {
-        "diff" | "di" => match parse_diff_command(rest) {
+    match resolve_command_name(name) {
+        "diff" => match parse_diff_command(rest) {
             Ok(cmd) => CommandParse::Command(cmd),
             Err(err) => CommandParse::Error(err),
         },
@@ -102,7 +102,7 @@ pub(crate) fn parse_command(input: &str) -> CommandParse {
             };
             CommandParse::Command(Command::Goto(rev))
         }
-        "h" | "help" if rest.is_empty() => CommandParse::Command(Command::Help),
+        "help" if rest.is_empty() => CommandParse::Command(Command::Help),
         "prev" if rest.is_empty() => CommandParse::Command(Command::Prev),
         "next" if rest.is_empty() => CommandParse::Command(Command::Next),
         "show" => match parse_show_command(rest) {
@@ -111,6 +111,17 @@ pub(crate) fn parse_command(input: &str) -> CommandParse {
         },
         "sl" if rest.is_empty() => CommandParse::Command(Command::Sl),
         _ => CommandParse::Error(format!("{UNKNOWN_COMMAND_PREFIX}{trimmed}")),
+    }
+}
+
+fn resolve_command_name(name: &str) -> &str {
+    if let Some(exact) = COMMANDS.iter().find(|spec| spec.name == name) {
+        return exact.name;
+    }
+    let mut matches = COMMANDS.iter().filter(|spec| spec.name.starts_with(name));
+    match (matches.next(), matches.next()) {
+        (Some(only), None) => only.name,
+        _ => name,
     }
 }
 
@@ -685,6 +696,47 @@ mod tests {
         assert_eq!(
             CommandParse::Error(String::from("unknown command: help extra")),
             parse_command("help extra")
+        );
+    }
+
+    #[test]
+    fn test_parse_command_unique_prefix_and_ambiguous_error() {
+        assert_eq!(
+            CommandParse::Command(Command::Diff {
+                target: DiffTarget::Default,
+                stat: false,
+            }),
+            parse_command("d")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Diff {
+                target: DiffTarget::Rev(String::from("prev")),
+                stat: false,
+            }),
+            parse_command("d -r prev")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Goto(Some(String::from("main")))),
+            parse_command("g main")
+        );
+        assert_eq!(CommandParse::Command(Command::Help), parse_command("he"));
+        assert_eq!(CommandParse::Command(Command::Next), parse_command("n"));
+        assert_eq!(CommandParse::Command(Command::Prev), parse_command("p"));
+        assert_eq!(
+            CommandParse::Command(Command::Show {
+                rev: Some(String::from("abc123")),
+                stat: false,
+            }),
+            parse_command("sh abc123")
+        );
+        // `s` matches both `show` and `sl`, so it is an error.
+        assert_eq!(
+            CommandParse::Error(String::from("unknown command: s")),
+            parse_command("s")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("unknown command: s --stat")),
+            parse_command("s --stat")
         );
     }
 
