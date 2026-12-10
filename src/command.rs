@@ -37,39 +37,84 @@ pub(crate) enum Command {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FlagHelp {
+    flag: &'static str,
+    description: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct CommandSpec {
     name: &'static str,
     description: &'static str,
+    flags: &'static [FlagHelp],
 }
+
+const DIFF_FLAGS: &[FlagHelp] = &[
+    FlagHelp {
+        flag: "-r, --rev <rev>",
+        description: "Diff working copy against revision (default .)",
+    },
+    FlagHelp {
+        flag: "-c, --change <rev>",
+        description: "Show commit message and diff for revision",
+    },
+    FlagHelp {
+        flag: "--stat",
+        description: "Open diff stat view",
+    },
+];
+
+const GOTO_FLAGS: &[FlagHelp] = &[FlagHelp {
+    flag: "[rev]",
+    description: "Revision to go to (selected commit in smartlog)",
+}];
+
+const SHOW_FLAGS: &[FlagHelp] = &[
+    FlagHelp {
+        flag: "[rev]",
+        description: "Revision to show (default . or selected commit)",
+    },
+    FlagHelp {
+        flag: "--stat",
+        description: "Open diff stat view",
+    },
+];
 
 const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "diff",
         description: "Open diff [-r <rev> | -c <rev>] [--stat]",
+        flags: DIFF_FLAGS,
     },
     CommandSpec {
         name: "goto",
         description: "Run sl goto [rev]",
+        flags: GOTO_FLAGS,
     },
     CommandSpec {
         name: "help",
         description: "Show help",
+        flags: &[],
     },
     CommandSpec {
         name: "next",
         description: "Run sl next",
+        flags: &[],
     },
     CommandSpec {
         name: "prev",
         description: "Run sl prev",
+        flags: &[],
     },
     CommandSpec {
         name: "show",
         description: "Show commit diff (--stat for stat)",
+        flags: SHOW_FLAGS,
     },
     CommandSpec {
         name: "sl",
         description: "Open smartlog",
+        flags: &[],
     },
 ];
 
@@ -284,7 +329,7 @@ impl CommandWidget {
         self.prompt.take_query()
     }
 
-    /// Overlay rows for the matching commands, drawn directly above the bottom bar.
+    /// Overlay rows for matching commands or flag help, drawn directly above the bottom bar.
     pub(crate) fn completion_rows(
         &self,
         terminal_bg: TerminalBg,
@@ -293,6 +338,9 @@ impl CommandWidget {
     ) -> Vec<FrameRow> {
         if width == Width(0) || max_rows == 0 {
             return Vec::new();
+        }
+        if let Some(spec) = self.active_command_for_args() {
+            return command_help_rows(spec, terminal_bg, width, max_rows);
         }
         let matches = self.matching_commands();
         if matches.is_empty() {
@@ -327,6 +375,17 @@ impl CommandWidget {
             ));
         }
         rows
+    }
+
+    fn active_command_for_args(&self) -> Option<CommandSpec> {
+        let trimmed = self.prompt.query().trim_start();
+        let sep = trimmed.find(char::is_whitespace)?;
+        let name = &trimmed[..sep];
+        let resolved = match resolve_command_name(name) {
+            "co" | "checkout" => "goto",
+            other => other,
+        };
+        COMMANDS.iter().copied().find(|spec| spec.name == resolved)
     }
 
     fn matching_commands(&self) -> Vec<CommandSpec> {
@@ -461,6 +520,69 @@ fn completion_item_row(
         spans,
         wraps_to_next: false,
         fill_eol: selected,
+    }
+}
+
+fn command_help_rows(
+    spec: CommandSpec,
+    terminal_bg: TerminalBg,
+    width: Width,
+    max_rows: usize,
+) -> Vec<FrameRow> {
+    let show_separator = max_rows > 1;
+    let item_budget = if show_separator {
+        max_rows - 1
+    } else {
+        max_rows
+    };
+    let max_flag = spec
+        .flags
+        .iter()
+        .map(|f| Width::of_str(f.flag).0)
+        .max()
+        .unwrap_or(0);
+
+    let mut rows = Vec::new();
+    if show_separator {
+        rows.push(separator_row(width));
+    }
+    if item_budget == 0 {
+        return rows;
+    }
+    rows.push(completion_item_row(
+        spec,
+        Width::of_str(spec.name).0,
+        false,
+        terminal_bg,
+        width,
+    ));
+    for flag in spec.flags.iter().take(item_budget - 1) {
+        rows.push(flag_help_row(*flag, max_flag, width));
+    }
+    rows
+}
+
+fn flag_help_row(flag: FlagHelp, max_flag: u32, width: Width) -> FrameRow {
+    let prefix_style = Style::plain();
+    let flag_style = diff_file_header_style();
+    let desc_style = diff_note_style();
+
+    let mut spans = Vec::new();
+    let mut used = Width(0);
+    push_clipped(&mut spans, &mut used, width, "    ", prefix_style);
+    push_clipped(&mut spans, &mut used, width, flag.flag, flag_style);
+    let pad = max_flag.saturating_sub(Width::of_str(flag.flag).0);
+    if pad > 0 {
+        let spaces = " ".repeat(usize::try_from(pad).unwrap_or(0));
+        push_clipped(&mut spans, &mut used, width, &spaces, prefix_style);
+    }
+    push_clipped(&mut spans, &mut used, width, "  ", prefix_style);
+    push_clipped(&mut spans, &mut used, width, flag.description, desc_style);
+
+    FrameRow {
+        spans,
+        wraps_to_next: false,
+        fill_eol: false,
     }
 }
 
@@ -978,6 +1100,115 @@ mod tests {
             ":he                                          Bot",
             row_text(&parser, 10, 48)
         );
+    }
+
+    #[test]
+    fn test_command_widget_renders_flag_help_after_space() {
+        let size = Size {
+            width: Width(80),
+            height: Height(10),
+        };
+        let mut renderer = Renderer::new(TerminalBg::Dark, size);
+        let mut frames = FrameRenderer::new();
+        renderer.set_lines(parse_command_output(b"line 0\nline 1\n"));
+
+        let mut widget = CommandWidget::new();
+        widget.insert_pasted("di ");
+        let label = widget.status_label();
+        let overlay = widget.completion_rows(TerminalBg::Dark, size.width, 9);
+
+        let mut buf = Vec::new();
+        renderer
+            .draw_with(
+                &mut buf,
+                &mut frames,
+                StatusBar {
+                    left: &label,
+                    caret: Some(widget.caret_cols()),
+                    ..StatusBar::EMPTY
+                },
+                &overlay,
+            )
+            .unwrap();
+
+        let mut parser = Parser::new(
+            NonZeroU16::new(10).unwrap(),
+            NonZeroU16::new(80).unwrap(),
+            0,
+        );
+        parser.process(&buf);
+        assert_eq!("line 0", row_text(&parser, 0, 80));
+        assert_eq!("line 1", row_text(&parser, 1, 80));
+        assert_eq!("-".repeat(80), row_text(&parser, 4, 80));
+        assert_eq!(
+            "  diff  Open diff [-r <rev> | -c <rev>] [--stat]",
+            row_text(&parser, 5, 80)
+        );
+        assert_eq!(
+            "    -r, --rev <rev>     Diff working copy against revision (default .)",
+            row_text(&parser, 6, 80)
+        );
+        assert_eq!(
+            "    -c, --change <rev>  Show commit message and diff for revision",
+            row_text(&parser, 7, 80)
+        );
+        assert_eq!(
+            "    --stat              Open diff stat view",
+            row_text(&parser, 8, 80)
+        );
+        assert_eq!(
+            ":di                                                                          Bot",
+            row_text(&parser, 9, 80)
+        );
+
+        // Typing arguments keeps the flag help visible.
+        widget.insert_pasted("-r prev");
+        assert_eq!(
+            5,
+            widget
+                .completion_rows(TerminalBg::Dark, size.width, 9)
+                .len()
+        );
+
+        // Respects max_rows budget.
+        assert_eq!(
+            3,
+            widget
+                .completion_rows(TerminalBg::Dark, size.width, 3)
+                .len()
+        );
+
+        // Other commands with args show their flag help too (`show`, `goto`/`co`).
+        let mut show_widget = CommandWidget::new();
+        show_widget.insert_pasted("sh ");
+        assert_eq!(
+            4,
+            show_widget
+                .completion_rows(TerminalBg::Dark, size.width, 9)
+                .len()
+        );
+        let mut co_widget = CommandWidget::new();
+        co_widget.insert_pasted("co ");
+        assert_eq!(
+            3,
+            co_widget
+                .completion_rows(TerminalBg::Dark, size.width, 9)
+                .len()
+        );
+
+        // Commands without flags still show their help line after a space.
+        for input in ["sl ", "p ", "n ", "h "] {
+            let mut w = CommandWidget::new();
+            w.insert_pasted(input);
+            assert_eq!(2, w.completion_rows(TerminalBg::Dark, size.width, 9).len());
+        }
+
+        // Ambiguous prefix (`:s `) or unknown command (`:foo `) shows no help.
+        for input in ["s ", "foo "] {
+            let mut w = CommandWidget::new();
+            w.insert_pasted(input);
+            assert_eq!(0, w.completion_rows(TerminalBg::Dark, size.width, 9).len());
+        }
     }
 
     #[test]
