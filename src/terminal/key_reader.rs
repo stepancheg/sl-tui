@@ -1,90 +1,46 @@
+use std::future;
 use std::io;
-use std::mem;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::pin::Pin;
 
 use crossterm::event::Event;
-use tokio::sync::mpsc;
-use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::task::JoinHandle;
+use crossterm::event::EventStream;
+use futures_core::Stream;
 
-struct RunningReader {
-    stop: Arc<AtomicBool>,
-    handle: JoinHandle<()>,
-    rx: UnboundedReceiver<io::Result<Event>>,
-}
-
-/// Blocking stdin event reader that can be suspended while a child process
-/// owns the terminal, then resumed.
+/// Async terminal event reader backed by [`EventStream`] that can be
+/// suspended while a child process owns the terminal, then resumed.
 pub(crate) struct KeyReader {
-    running: Option<RunningReader>,
+    stream: Option<EventStream>,
 }
 
 impl KeyReader {
     pub(crate) fn spawn() -> KeyReader {
         KeyReader {
-            running: Some(spawn_reader()),
+            stream: Some(EventStream::new()),
         }
     }
 
+    /// Wait for the next terminal event.
+    ///
+    /// Cancel-safe for `tokio::select!`. Must be polled from a single task.
     pub(crate) async fn recv(&mut self) -> Option<io::Result<Event>> {
-        match &mut self.running {
-            Some(running) => running.rx.recv().await,
-            None => None,
-        }
+        let stream = self.stream.as_mut()?;
+        // Dropping this future leaves `EventStream` intact. `crossterm`'s
+        // `EventStream::poll_next` deduplicates pending waits so re-polling
+        // does not lose events or enqueue duplicate waits, and retains the
+        // first pending waker until an event arrives (hence single-task).
+        future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
     }
 
-    /// Stop the reader thread and wait for it to exit so no thread polls stdin.
-    pub(crate) async fn suspend(&mut self) {
-        if let Some(running) = mem::take(&mut self.running) {
-            running.stop.store(true, Ordering::SeqCst);
-            let _ = running.handle.await;
-        }
+    /// Drop the event stream so no background thread polls stdin while a
+    /// child process owns the terminal.
+    pub(crate) fn suspend(&mut self) {
+        self.stream = None;
     }
 
-    /// Start a fresh reader thread after [`KeyReader::suspend`].
+    /// Start a fresh event stream after [`KeyReader::suspend`].
     pub(crate) fn resume(&mut self) {
-        if self.running.is_none() {
-            self.running = Some(spawn_reader());
+        if self.stream.is_none() {
+            self.stream = Some(EventStream::new());
         }
     }
-}
-
-impl Drop for KeyReader {
-    fn drop(&mut self) {
-        if let Some(running) = &self.running {
-            running.stop.store(true, Ordering::SeqCst);
-        }
-    }
-}
-
-fn spawn_reader() -> RunningReader {
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread_stop = Arc::clone(&stop);
-    let (tx, rx) = mpsc::unbounded_channel();
-    let handle = tokio::task::spawn_blocking(move || {
-        while !thread_stop.load(Ordering::SeqCst) {
-            match crossterm::event::poll(Duration::from_millis(50)) {
-                Ok(false) => {}
-                Ok(true) => match crossterm::event::read() {
-                    Ok(event) => {
-                        if tx.send(Ok(event)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        let _ = tx.send(Err(err));
-                        break;
-                    }
-                },
-                Err(err) => {
-                    let _ = tx.send(Err(err));
-                    break;
-                }
-            }
-        }
-    });
-    RunningReader { stop, handle, rx }
 }

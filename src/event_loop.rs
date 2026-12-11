@@ -377,7 +377,7 @@ impl EventLoop {
                                     refresh_tx.notify_one();
                                 }
                                 KeyResult::RunExternal(cmd) => {
-                                    keys.suspend().await;
+                                    keys.suspend();
                                     let succeeded = run_in_main_screen(cmd.program, &cmd.args)?;
                                     keys.resume();
                                     if let Ok(size) = terminal_size() {
