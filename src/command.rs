@@ -27,6 +27,7 @@ pub(crate) enum DiffTarget {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Command {
+    Addrm,
     Diff { target: DiffTarget, stat: bool },
     Goto(Option<String>),
     Help,
@@ -82,6 +83,11 @@ const SHOW_FLAGS: &[FlagHelp] = &[
 
 const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "addrm",
+        description: "Run sl addrm",
+        flags: &[],
+    },
+    CommandSpec {
         name: "diff",
         description: "Open diff [-r <rev> | -c <rev>] [--stat]",
         flags: DIFF_FLAGS,
@@ -135,6 +141,7 @@ pub(crate) fn parse_command(input: &str) -> CommandParse {
         None => (trimmed, ""),
     };
     match resolve_command_name(name) {
+        "addrm" if rest.is_empty() => CommandParse::Command(Command::Addrm),
         "diff" => match parse_diff_command(rest) {
             Ok(cmd) => CommandParse::Command(cmd),
             Err(err) => CommandParse::Error(err),
@@ -676,6 +683,14 @@ mod tests {
         assert_eq!(CommandParse::Empty, parse_command(""));
         assert_eq!(CommandParse::Empty, parse_command("   "));
         assert_eq!(
+            CommandParse::Command(Command::Addrm),
+            parse_command("addrm")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("unknown command: addrm extra")),
+            parse_command("addrm extra")
+        );
+        assert_eq!(
             CommandParse::Command(Command::Diff {
                 target: DiffTarget::Rev(String::from("prev")),
                 stat: false,
@@ -823,6 +838,7 @@ mod tests {
 
     #[test]
     fn test_parse_command_unique_prefix_and_ambiguous_error() {
+        assert_eq!(CommandParse::Command(Command::Addrm), parse_command("a"));
         assert_eq!(
             CommandParse::Command(Command::Diff {
                 target: DiffTarget::Default,
@@ -898,12 +914,14 @@ mod tests {
     #[test]
     fn test_command_widget_completion_up_down_and_filter() {
         let mut widget = CommandWidget::new();
-        // Open `:`: all 7 commands match.
+        // Open `:`: all 8 commands match.
         let names = |w: &CommandWidget| -> Vec<&'static str> {
             w.matching_commands().into_iter().map(|c| c.name).collect()
         };
         assert_eq!(
-            vec!["diff", "goto", "help", "next", "prev", "show", "sl"],
+            vec![
+                "addrm", "diff", "goto", "help", "next", "prev", "show", "sl"
+            ],
             names(&widget)
         );
 
@@ -915,7 +933,9 @@ mod tests {
         assert_eq!(":", widget.status_label());
         assert_eq!(Some(0), widget.selected);
         assert_eq!(
-            vec!["diff", "goto", "help", "next", "prev", "show", "sl"],
+            vec![
+                "addrm", "diff", "goto", "help", "next", "prev", "show", "sl"
+            ],
             names(&widget)
         );
 
@@ -939,7 +959,7 @@ mod tests {
             widget.on_key(&press(KeyCode::Up, KeyModifiers::NONE))
         );
         assert_eq!(":", widget.status_label());
-        assert_eq!(Some(6), widget.selected);
+        assert_eq!(Some(7), widget.selected);
 
         // Enter populates the command line with the selected command, then a
         // second Enter submits it.
@@ -1002,8 +1022,8 @@ mod tests {
     #[test]
     fn test_command_widget_renders_completion_above_bar() {
         let size = Size {
-            width: Width(48),
-            height: Height(11),
+            width: Width(49),
+            height: Height(12),
         };
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
         let mut frames = FrameRenderer::new();
@@ -1011,7 +1031,7 @@ mod tests {
         let mut widget = CommandWidget::new();
         widget.on_key(&press(KeyCode::Down, KeyModifiers::NONE));
         let label = widget.status_label();
-        let overlay = widget.completion_rows(TerminalBg::Dark, size.width, 10);
+        let overlay = widget.completion_rows(TerminalBg::Dark, size.width, 11);
 
         let mut buf = Vec::new();
         renderer
@@ -1028,33 +1048,31 @@ mod tests {
             .unwrap();
 
         let mut parser = Parser::new(
-            NonZeroU16::new(11).unwrap(),
-            NonZeroU16::new(48).unwrap(),
+            NonZeroU16::new(12).unwrap(),
+            NonZeroU16::new(49).unwrap(),
             0,
         );
         parser.process(&buf);
-        assert_eq!("line 0", row_text(&parser, 0, 48));
-        assert_eq!("line 1", row_text(&parser, 1, 48));
+        assert_eq!("line 0", row_text(&parser, 0, 49));
+        assert_eq!("line 1", row_text(&parser, 1, 49));
+        assert_eq!("-".repeat(49), row_text(&parser, 2, 49));
+        assert_eq!("> addrm  Run sl addrm", row_text(&parser, 3, 49));
         assert_eq!(
-            "------------------------------------------------",
-            row_text(&parser, 2, 48)
+            "  diff   Open diff [-r <rev> | -c <rev>] [--stat]",
+            row_text(&parser, 4, 49)
         );
+        assert_eq!("  goto   Run sl goto [rev]", row_text(&parser, 5, 49));
+        assert_eq!("  help   Show help", row_text(&parser, 6, 49));
+        assert_eq!("  next   Run sl next", row_text(&parser, 7, 49));
+        assert_eq!("  prev   Run sl prev", row_text(&parser, 8, 49));
         assert_eq!(
-            "> diff  Open diff [-r <rev> | -c <rev>] [--stat]",
-            row_text(&parser, 3, 48)
+            "  show   Show commit diff (--stat for stat)",
+            row_text(&parser, 9, 49)
         );
-        assert_eq!("  goto  Run sl goto [rev]", row_text(&parser, 4, 48));
-        assert_eq!("  help  Show help", row_text(&parser, 5, 48));
-        assert_eq!("  next  Run sl next", row_text(&parser, 6, 48));
-        assert_eq!("  prev  Run sl prev", row_text(&parser, 7, 48));
+        assert_eq!("  sl     Open smartlog", row_text(&parser, 10, 49));
         assert_eq!(
-            "  show  Show commit diff (--stat for stat)",
-            row_text(&parser, 8, 48)
-        );
-        assert_eq!("  sl    Open smartlog", row_text(&parser, 9, 48));
-        assert_eq!(
-            ":                                            Bot",
-            row_text(&parser, 10, 48)
+            ":                                             Bot",
+            row_text(&parser, 11, 49)
         );
         assert_eq!(Color::Idx(8), parser.screen().cell(3, 0).unwrap().bgcolor());
         assert_eq!(
@@ -1062,13 +1080,13 @@ mod tests {
             parser.screen().cell(4, 0).unwrap().bgcolor()
         );
         assert_eq!(false, parser.screen().hide_cursor());
-        assert_eq!((10, 1), parser.screen().cursor_position());
+        assert_eq!((11, 1), parser.screen().cursor_position());
 
         // Filtering to `:he` shrinks the overlay and restores body lines.
         let mut filtered = CommandWidget::new();
         filtered.insert_pasted("he");
         let label = filtered.status_label();
-        let overlay = filtered.completion_rows(TerminalBg::Dark, size.width, 10);
+        let overlay = filtered.completion_rows(TerminalBg::Dark, size.width, 11);
         buf.clear();
         renderer
             .draw_with(
@@ -1083,22 +1101,20 @@ mod tests {
             )
             .unwrap();
         parser.process(&buf);
-        assert_eq!("line 0", row_text(&parser, 0, 48));
-        assert_eq!("line 1", row_text(&parser, 1, 48));
-        assert_eq!("line 2", row_text(&parser, 2, 48));
-        assert_eq!("line 3", row_text(&parser, 3, 48));
-        assert_eq!("", row_text(&parser, 4, 48));
-        assert_eq!("", row_text(&parser, 5, 48));
-        assert_eq!("", row_text(&parser, 6, 48));
-        assert_eq!("", row_text(&parser, 7, 48));
+        assert_eq!("line 0", row_text(&parser, 0, 49));
+        assert_eq!("line 1", row_text(&parser, 1, 49));
+        assert_eq!("line 2", row_text(&parser, 2, 49));
+        assert_eq!("line 3", row_text(&parser, 3, 49));
+        assert_eq!("", row_text(&parser, 4, 49));
+        assert_eq!("", row_text(&parser, 5, 49));
+        assert_eq!("", row_text(&parser, 6, 49));
+        assert_eq!("", row_text(&parser, 7, 49));
+        assert_eq!("", row_text(&parser, 8, 49));
+        assert_eq!("-".repeat(49), row_text(&parser, 9, 49));
+        assert_eq!("  help  Show help", row_text(&parser, 10, 49));
         assert_eq!(
-            "------------------------------------------------",
-            row_text(&parser, 8, 48)
-        );
-        assert_eq!("  help  Show help", row_text(&parser, 9, 48));
-        assert_eq!(
-            ":he                                          Bot",
-            row_text(&parser, 10, 48)
+            ":he                                           Bot",
+            row_text(&parser, 11, 49)
         );
     }
 
@@ -1197,7 +1213,7 @@ mod tests {
         );
 
         // Commands without flags still show their help line after a space.
-        for input in ["sl ", "p ", "n ", "h "] {
+        for input in ["addrm ", "sl ", "p ", "n ", "h "] {
             let mut w = CommandWidget::new();
             w.insert_pasted(input);
             assert_eq!(2, w.completion_rows(TerminalBg::Dark, size.width, 9).len());
@@ -1231,7 +1247,7 @@ mod tests {
             PromptOutcome::Editing,
             widget.on_key(&press(KeyCode::Up, KeyModifiers::NONE))
         );
-        assert_eq!(Some(6), widget.selected);
+        assert_eq!(Some(7), widget.selected);
         assert_eq!(
             PromptOutcome::Editing,
             widget.on_key(&press(KeyCode::Tab, KeyModifiers::NONE))

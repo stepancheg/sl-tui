@@ -737,6 +737,9 @@ impl EventLoop {
                 let input = widget.take_input();
                 match parse_command(&input) {
                     CommandParse::Empty => self.close_command(back, out),
+                    CommandParse::Command(Command::Addrm) => {
+                        self.run_sl_command(back, vec![String::from("addrm")], out)
+                    }
                     CommandParse::Command(Command::Diff { target, stat }) => {
                         self.run_diff_command(back, target, stat, out)
                     }

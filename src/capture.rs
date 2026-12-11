@@ -274,13 +274,14 @@ impl CaptureSpec {
     }
 
     /// Whether the capture loop re-runs on the interval.
-    /// Working-copy diffs are live. A commit named by a symbolic
-    /// rev (`.` / `HEAD`) can move or be amended, so that is live
-    /// too. A digest or a PR diff is not.
+    /// Working-copy diffs are live. A commit named by a non-fixed
+    /// rev (such as `.`, `HEAD`, `top`, `prev`, a bookmark, or a
+    /// revset) can move or be amended, so that is live too. A hex
+    /// digest or a PR diff is not.
     pub(crate) fn is_live(&self) -> bool {
         match self {
             CaptureSpec::Live { .. } => true,
-            CaptureSpec::Commit { tool, commit } => commit == current_commit_rev(*tool),
+            CaptureSpec::Commit { commit, .. } => !is_fixed_revision(commit),
             CaptureSpec::Fixed { .. } => false,
         }
     }
@@ -348,6 +349,33 @@ impl CaptureSpec {
 
 const UNCOMMITTED_INCLUDED_NOTE: &str = "(includes uncommitted changes)";
 
+/// Whether `rev` names an immutable commit hash (full or short hex digest,
+/// optionally followed by `^`/`~` ancestry operators).
+/// Symbolic names and revsets (`.`, `HEAD`, `top`, `prev`, `main`, `draft()`,
+/// etc.) can move and return `false`.
+fn is_fixed_revision(rev: &str) -> bool {
+    let base = strip_ancestry_suffix(rev.trim());
+    let len = base.len();
+    if !(6..=64).contains(&len) || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    len >= 7 || base.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn strip_ancestry_suffix(mut rev: &str) -> &str {
+    loop {
+        let without_digits = rev.trim_end_matches(|c: char| c.is_ascii_digit());
+        if let Some(prefix) = without_digits
+            .strip_suffix('^')
+            .or_else(|| without_digits.strip_suffix('~'))
+        {
+            rev = prefix;
+        } else {
+            return rev;
+        }
+    }
+}
+
 fn prepend_rev_prev_header(mut header: Vec<u8>, diff: Vec<u8>) -> Vec<u8> {
     while header.last() == Some(&b'\n') {
         header.pop();
@@ -370,8 +398,8 @@ pub(crate) async fn capture_command_output_loop(
 ) {
     // A fixed commit or PR diff is not polled, and untracked files
     // are not listed for those. `u`/`U` and `r` still re-run via
-    // `refresh`. `.` / `HEAD` commit views are live. The spec can
-    // change under `d`; re-read it each run.
+    // `refresh`. Non-fixed commit views (`.` / `HEAD` / `top` / etc.)
+    // are live. The spec can change under `d`; re-read it each run.
     let mut cached: Option<CachedSnapshot> = None;
     // An explicit refresh (mode switch, `r`, context change) may have
     // replaced the on-screen diff with a loading line. The next
@@ -756,6 +784,54 @@ mod tests {
             command: crate::repo::pr_diff::github_pr_diff_command(7),
         };
         assert_eq!("gh pr 7", gh.mode_status());
+    }
+
+    #[test]
+    fn test_commit_is_live_unless_fixed_revision() {
+        for rev in [
+            ".",
+            ".^",
+            "top",
+            "top^",
+            "bottom",
+            "prev",
+            "next",
+            "HEAD",
+            "HEAD~2",
+            "main",
+            "origin/master",
+            "draft()",
+            "facade",
+        ] {
+            let spec = CaptureSpec::Commit {
+                tool: DiffTool::Sl,
+                commit: String::from(rev),
+            };
+            assert_eq!(true, spec.is_live(), "expected live for {rev}");
+        }
+        let top = CaptureSpec::Commit {
+            tool: DiffTool::Sl,
+            commit: String::from("top"),
+        };
+        assert_eq!("diff -c top (R)", top.status_mode_text());
+
+        for rev in [
+            "abc123",
+            "52bdfa8",
+            "deadbeef",
+            "519fda8cb1",
+            "517c2d851212",
+            "517c2d851212^",
+            "517c2d851212~2",
+            "0123456789abcdef0123456789abcdef01234567",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ] {
+            let spec = CaptureSpec::Commit {
+                tool: DiffTool::Sl,
+                commit: String::from(rev),
+            };
+            assert_eq!(false, spec.is_live(), "expected fixed for {rev}");
+        }
     }
 
     #[test]
