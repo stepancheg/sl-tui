@@ -101,7 +101,7 @@ async fn open_append(path: &Path) -> io::Result<File> {
     tokio::fs::OpenOptions::new()
         .create(true)
         .read(true)
-        .write(true)
+        .append(true)
         .open(path)
         .await
 }
@@ -112,6 +112,7 @@ mod tests {
 
     use tokio::io::AsyncWriteExt;
 
+    use crate::search::history::file::HistoryFile;
     use crate::search::history::file::open_append;
     use crate::search::history::file::truncate_file_to;
 
@@ -130,5 +131,29 @@ mod tests {
         assert_eq!(3, truncate_file_to(&mut file, 10, 2).await.unwrap());
         drop(file);
         assert_eq!("c\nd\ne\n", fs::read_to_string(&path).unwrap());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_open_append_does_not_overwrite_concurrent_writes() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let path = tmp.path().to_path_buf();
+        fs::write(&path, "initial\n").unwrap();
+
+        let (first, first_entries) = HistoryFile::start(path.clone()).await;
+        let (second, second_entries) = HistoryFile::start(path.clone()).await;
+        assert_eq!(vec![String::from("initial")], first_entries);
+        assert_eq!(vec![String::from("initial")], second_entries);
+
+        let first = first.unwrap();
+        let second = second.unwrap();
+        first.send("from_first");
+        first.shutdown().await;
+        second.send("from_second");
+        second.shutdown().await;
+
+        assert_eq!(
+            "initial\nfrom_first\nfrom_second\n",
+            fs::read_to_string(&path).unwrap()
+        );
     }
 }
