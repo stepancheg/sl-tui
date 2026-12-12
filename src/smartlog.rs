@@ -110,13 +110,14 @@ pub(crate) fn render_lines(
                     // Spaces stay unlinked and not underlined; only `#N` is.
                     // With a fetched status this matches `sl ssl`: `#N`,
                     // the review word, and the CI glyph.
-                    line.push_styled("  ", book);
+                    let plain = plain_row_style(selected_row, terminal_bg);
+                    line.push_styled("  ", plain);
                     match statuses.get(&pr) {
                         Some(status) => {
                             push_pr_status(&mut line, pr, status, view, selected_row, terminal_bg);
                         }
                         None => {
-                            let mut pr_style = book;
+                            let mut pr_style = plain;
                             pr_style.underline = true;
                             let label = format!("#{pr}");
                             match &view.forge {
@@ -460,6 +461,8 @@ mod tests {
             linked.link.clone()
         );
         assert_eq!("#2032111", linked.content.as_ref().as_str());
+        assert_eq!(None, linked.style.fg);
+        assert_eq!(true, linked.style.underline);
     }
 
     #[test]
