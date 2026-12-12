@@ -48,15 +48,15 @@ pub(crate) struct DiffView {
     pub(crate) keys: Vec<FileKey>,
 }
 
-impl DiffOutput {
-    /// Project this snapshot to styled lines. Diff content is drawn from
+impl DiffView {
+    /// Project a snapshot to styled lines. Diff content is drawn from
     /// the [`FileDiff`] fields; non-diff text is drawn from its original
     /// bytes.
-    pub(crate) fn view(&self) -> DiffView {
+    pub(crate) fn from_output(output: &DiffOutput) -> DiffView {
         let mut lines = Vec::new();
         let mut headers = Vec::new();
         let mut keys = Vec::new();
-        let segments = self.segments();
+        let segments = output.segments();
         let mut i = 0;
         while i < segments.len() {
             match &segments[i] {
@@ -208,6 +208,7 @@ fn expand_tabs(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use crate::diff::parse::parse_diff;
+    use crate::diff::view::DiffView;
     use crate::diff::view::FileHeaderSpan;
     use crate::diff::view::file_header_index;
 
@@ -221,7 +222,7 @@ diff --git a/src/foo.rs b/src/foo.rs
 -old
 +new
 ";
-        let view = parse_diff(input).view();
+        let view = DiffView::from_output(&parse_diff(input));
         let text: Vec<String> = view.lines.iter().map(|l| l.plain_text()).collect();
         assert_eq!(
             vec![
@@ -249,7 +250,7 @@ similarity index 100%
 rename from old
 rename to new
 ";
-        let view = parse_diff(input).view();
+        let view = DiffView::from_output(&parse_diff(input));
         assert_eq!("foo (new)", view.lines[0].plain_text());
         assert_eq!("old -> new", view.lines[3].plain_text());
     }

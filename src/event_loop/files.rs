@@ -4,12 +4,13 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 
-use crate::capture::spec::CaptureSpec;
 use crate::diff::model::DiffOutput;
 use crate::diff::model::file_header_text;
 use crate::diff::preamble::CommitPreamble;
 use crate::diff::stat::file_list_lines;
+use crate::event_loop::command::begin_command;
 use crate::event_loop::event_loop::EventLoop;
+use crate::event_loop::help::open_help;
 use crate::event_loop::keys::KeyAction;
 use crate::event_loop::keys::key_action;
 use crate::event_loop::keys::list_page_size;
@@ -17,6 +18,9 @@ use crate::event_loop::mode::CommandBack;
 use crate::event_loop::mode::HelpBack;
 use crate::event_loop::mode::KeyResult;
 use crate::event_loop::mode::Mode;
+use crate::event_loop::smartlog::open_smartlog;
+use crate::render::renderer::Renderer;
+use crate::terminal::width::Width;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FileListScroll {
@@ -37,222 +41,269 @@ enum FileListNav {
     ScrollViewPageDown,
 }
 
-impl EventLoop {
-    pub(crate) fn open_file_list(&mut self) -> KeyResult {
-        let n = self.output.files().len();
-        self.file_list_index = match self.renderer.current_file_index() {
-            Some(i) if i < n => i,
-            _ => 0,
-        };
-        self.mode = Mode::Files;
-        // Show the commit description (when present) from the top.
-        // sync keeps the selected file on screen.
-        self.help_renderer.scroll_top();
-        self.sync_file_list(true);
-        KeyResult::Continue
+/// Selection state for the diff-stat file list view.
+pub(crate) struct FileListState {
+    /// Selected row in the file list.
+    pub(crate) index: usize,
+}
+
+impl FileListState {
+    pub(crate) fn new() -> FileListState {
+        FileListState { index: 0 }
     }
 
-    fn close_file_list(&mut self) -> KeyResult {
-        self.mode = Mode::Output;
-        KeyResult::Continue
-    }
-
-    fn open_selected_file(&mut self) -> KeyResult {
-        let n_files = self.output.files().len();
-        // Untracked rows have no diff to open; stay on the stat page.
-        if self.file_list_index >= n_files {
-            if self.file_list_index < self.output.stat_row_count() {
-                return KeyResult::Continue;
-            }
-        }
-        if n_files > 0 {
-            let index = cmp::min(self.file_list_index, n_files - 1);
-            self.renderer.scroll_to_file(index);
-            self.search.clear_match();
-            self.search.apply_highlight(&mut self.renderer);
-            self.output_status = None;
-        }
-        self.mode = Mode::Output;
-        KeyResult::Continue
-    }
-
-    /// Commit header and message for the stat page, in `-c` / show-commit
-    /// and `diff -r prev` modes.
-    fn stat_commit_preamble(&self) -> CommitPreamble {
-        let show_preamble = match self.spec.lock() {
-            Ok(spec) => matches!(*spec, CaptureSpec::Commit { .. }) || spec.is_rev_prev(),
-            Err(err) => {
-                let spec = err.into_inner();
-                matches!(*spec, CaptureSpec::Commit { .. }) || spec.is_rev_prev()
-            }
-        };
-        if !show_preamble {
-            return CommitPreamble::empty();
-        }
-        CommitPreamble::from_preamble(&self.output.preamble_lines())
-    }
-
-    fn file_list_selected_below_viewport(&self) -> bool {
-        let preamble = self.stat_commit_preamble();
-        let row = preamble.row_count().saturating_add(self.file_list_index);
-        row > self.help_renderer.bottom_line_index()
-    }
-
-    /// Rebuild the stat page lines for `help_renderer`.
-    ///
-    /// `force_scroll` is set when entering the stat page from another
-    /// view so the selected row is scrolled into view even if the
-    /// rendered lines did not change. On a background refresh of an
-    /// unchanged list, `force_scroll` is false so the scroll position
-    /// is left alone.
-    pub(crate) fn sync_file_list(&mut self, force_scroll: bool) {
-        self.sync_file_list_with_scroll(force_scroll, FileListScroll::EnsureSelected);
-    }
-
-    pub(crate) fn file_list_hint(&self) -> &'static str {
-        let files_len = self.output.files().len();
-        if self.file_list_index >= files_len && !self.output.untracked().is_empty() {
+    pub(crate) fn hint(&self, output: &DiffOutput) -> &'static str {
+        let files_len = output.files().len();
+        if self.index >= files_len && !output.untracked().is_empty() {
             "untracked"
         } else {
             "Enter: go to file"
         }
     }
 
-    fn sync_file_list_with_scroll(&mut self, force_scroll: bool, scroll: FileListScroll) {
-        let files = self.output.files();
-        let untracked = self.output.untracked();
-        let n = files.len().saturating_add(untracked.len());
-        if n == 0 {
-            self.file_list_index = 0;
-        } else if self.file_list_index >= n {
-            self.file_list_index = n - 1;
-        }
-        let preamble = self.stat_commit_preamble();
-        let lines = file_list_lines(
-            &files,
-            untracked,
-            self.file_list_index,
-            self.help_renderer.terminal_bg(),
-            self.size.width,
-            &preamble,
-        );
-        let same_lines = self.help_renderer.lines() == lines.as_slice();
-        if !same_lines {
-            self.help_renderer.set_lines(lines);
-        }
-        match scroll {
-            FileListScroll::EnsureSelected if force_scroll || !same_lines => {
-                let row = preamble.row_count().saturating_add(self.file_list_index);
-                self.help_renderer.ensure_line_visible(row);
-            }
-            FileListScroll::EnsureSelected => {}
-            FileListScroll::Top => {
-                self.help_renderer.scroll_top();
-            }
-            FileListScroll::Bottom => {
-                self.help_renderer.scroll_bottom();
-            }
-        }
-    }
-
-    pub(crate) fn retain_file_list_selection(&mut self, output: &DiffOutput) {
-        let old_labels = stat_list_labels(&self.output);
-        let selected = old_labels.get(self.file_list_index).cloned();
-        let new_labels = stat_list_labels(output);
+    pub(crate) fn retain_selection(&mut self, old: &DiffOutput, new: &DiffOutput) {
+        let old_labels = stat_list_labels(old);
+        let selected = old_labels.get(self.index).cloned();
+        let new_labels = stat_list_labels(new);
         if let Some(label) = selected {
             if let Some(i) = new_labels.iter().position(|l| *l == label) {
-                self.file_list_index = i;
+                self.index = i;
                 return;
             }
         }
         if new_labels.is_empty() {
-            self.file_list_index = 0;
-        } else if self.file_list_index >= new_labels.len() {
-            self.file_list_index = new_labels.len() - 1;
+            self.index = 0;
+        } else if self.index >= new_labels.len() {
+            self.index = new_labels.len() - 1;
         }
     }
 
-    fn apply_file_list_nav(&mut self, nav: FileListNav) {
+    /// Rebuild the stat page lines for `renderer`.
+    ///
+    /// `force_scroll` is set when entering the stat page from another
+    /// view so the selected row is scrolled into view even if the
+    /// rendered lines did not change. On a background refresh of an
+    /// unchanged list, `force_scroll` is false so the scroll position
+    /// is left alone.
+    pub(crate) fn sync(
+        &mut self,
+        output: &DiffOutput,
+        show_preamble: bool,
+        renderer: &mut Renderer,
+        width: Width,
+        force_scroll: bool,
+    ) {
+        self.sync_with_scroll(
+            output,
+            show_preamble,
+            renderer,
+            width,
+            force_scroll,
+            FileListScroll::EnsureSelected,
+        );
+    }
+
+    fn selected_below_viewport(
+        &self,
+        output: &DiffOutput,
+        show_preamble: bool,
+        renderer: &Renderer,
+    ) -> bool {
+        let preamble = stat_commit_preamble(output, show_preamble);
+        let row = preamble.row_count().saturating_add(self.index);
+        row > renderer.bottom_line_index()
+    }
+
+    fn sync_with_scroll(
+        &mut self,
+        output: &DiffOutput,
+        show_preamble: bool,
+        renderer: &mut Renderer,
+        width: Width,
+        force_scroll: bool,
+        scroll: FileListScroll,
+    ) {
+        let files = output.files();
+        let untracked = output.untracked();
+        let n = files.len().saturating_add(untracked.len());
+        if n == 0 {
+            self.index = 0;
+        } else if self.index >= n {
+            self.index = n - 1;
+        }
+        let preamble = stat_commit_preamble(output, show_preamble);
+        let lines = file_list_lines(
+            &files,
+            untracked,
+            self.index,
+            renderer.terminal_bg(),
+            width,
+            &preamble,
+        );
+        let same_lines = renderer.lines() == lines.as_slice();
+        if !same_lines {
+            renderer.set_lines(lines);
+        }
+        match scroll {
+            FileListScroll::EnsureSelected if force_scroll || !same_lines => {
+                let row = preamble.row_count().saturating_add(self.index);
+                renderer.ensure_line_visible(row);
+            }
+            FileListScroll::EnsureSelected => {}
+            FileListScroll::Top => {
+                renderer.scroll_top();
+            }
+            FileListScroll::Bottom => {
+                renderer.scroll_bottom();
+            }
+        }
+    }
+
+    fn apply_nav(
+        &mut self,
+        nav: FileListNav,
+        output: &DiffOutput,
+        show_preamble: bool,
+        renderer: &mut Renderer,
+        width: Width,
+    ) {
         match nav {
             FileListNav::Select { index, scroll } => {
-                let n = self.output.stat_row_count();
+                let n = output.stat_row_count();
                 if n == 0 {
-                    self.file_list_index = 0;
+                    self.index = 0;
                 } else {
-                    self.file_list_index = cmp::min(index, n - 1);
+                    self.index = cmp::min(index, n - 1);
                 }
-                self.sync_file_list_with_scroll(false, scroll);
+                self.sync_with_scroll(output, show_preamble, renderer, width, false, scroll);
             }
             FileListNav::ScrollViewUp => {
-                self.help_renderer.scroll_up();
+                renderer.scroll_up();
             }
             FileListNav::ScrollViewDown => {
-                self.help_renderer.scroll_down();
+                renderer.scroll_down();
             }
             FileListNav::ScrollViewPageUp => {
-                self.help_renderer.scroll_page_up();
+                renderer.scroll_page_up();
             }
             FileListNav::ScrollViewPageDown => {
-                self.help_renderer.scroll_page_down();
+                renderer.scroll_page_down();
             }
         }
     }
+}
 
-    pub(crate) async fn on_files_key(&mut self, key: KeyEvent) -> KeyResult {
-        if key.kind != KeyEventKind::Press {
+pub(crate) fn open_file_list(el: &mut EventLoop) -> KeyResult {
+    let n = el.output.diff.files().len();
+    el.files.index = match el.output.renderer.current_file_index() {
+        Some(i) if i < n => i,
+        _ => 0,
+    };
+    el.mode = Mode::Files;
+    // Show the commit description (when present) from the top.
+    // sync keeps the selected file on screen.
+    el.help_renderer.scroll_top();
+    el.files.sync(
+        &el.output.diff,
+        el.capture.shows_preamble(),
+        &mut el.help_renderer,
+        el.size.width,
+        true,
+    );
+    KeyResult::Continue
+}
+
+fn close_file_list(el: &mut EventLoop) -> KeyResult {
+    el.mode = Mode::Output;
+    KeyResult::Continue
+}
+
+fn open_selected_file(el: &mut EventLoop) -> KeyResult {
+    let n_files = el.output.diff.files().len();
+    // Untracked rows have no diff to open; stay on the stat page.
+    if el.files.index >= n_files {
+        if el.files.index < el.output.diff.stat_row_count() {
             return KeyResult::Continue;
-        }
-        // Enter opens the file. key_action maps Enter to ScrollDown, so
-        // handle it before that table.
-        if key.code == KeyCode::Enter {
-            return self.open_selected_file();
-        }
-        let Some(action) = key_action(&key) else {
-            return KeyResult::Continue;
-        };
-        let n = self.output.stat_row_count();
-        let page = list_page_size(self.size);
-        let selected_below = self.file_list_selected_below_viewport();
-        if let Some(nav) = file_list_nav(action, self.file_list_index, n, page, selected_below) {
-            self.apply_file_list_nav(nav);
-            return KeyResult::Continue;
-        }
-        match action {
-            KeyAction::Quit => KeyResult::Quit,
-            KeyAction::FileList => self.open_selected_file(),
-            KeyAction::DismissMessage => self.close_file_list(),
-            KeyAction::Help => self.open_help(HelpBack::Files),
-            KeyAction::Command => self.begin_command(CommandBack::Files),
-            KeyAction::Refresh => KeyResult::Refresh,
-            KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action),
-            KeyAction::Redraw => {
-                self.frames.invalidate();
-                KeyResult::Continue
-            }
-            KeyAction::ScrollViewDown => {
-                self.help_renderer.scroll_down();
-                KeyResult::Continue
-            }
-            KeyAction::ScrollViewUp => {
-                self.help_renderer.scroll_up();
-                KeyResult::Continue
-            }
-            KeyAction::Smartlog => self.open_smartlog().await,
-            KeyAction::ScrollDown
-            | KeyAction::ScrollUp
-            | KeyAction::ScrollTop
-            | KeyAction::ScrollBottom
-            | KeyAction::ScrollPageDown
-            | KeyAction::ScrollPageUp
-            | KeyAction::Dash
-            | KeyAction::SearchForward
-            | KeyAction::SearchBackward
-            | KeyAction::SearchNext
-            | KeyAction::SearchPrev
-            | KeyAction::SetMark
-            | KeyAction::GotoMark => KeyResult::Continue,
         }
     }
+    if n_files > 0 {
+        let index = cmp::min(el.files.index, n_files - 1);
+        el.output.jump_to_file(index);
+    }
+    el.mode = Mode::Output;
+    KeyResult::Continue
+}
+
+pub(crate) async fn on_files_key(el: &mut EventLoop, key: KeyEvent) -> KeyResult {
+    if key.kind != KeyEventKind::Press {
+        return KeyResult::Continue;
+    }
+    // Enter opens the file. key_action maps Enter to ScrollDown, so
+    // handle it before that table.
+    if key.code == KeyCode::Enter {
+        return open_selected_file(el);
+    }
+    let Some(action) = key_action(&key) else {
+        return KeyResult::Continue;
+    };
+    let n = el.output.diff.stat_row_count();
+    let page = list_page_size(el.size);
+    let show_preamble = el.capture.shows_preamble();
+    let selected_below =
+        el.files
+            .selected_below_viewport(&el.output.diff, show_preamble, &el.help_renderer);
+    if let Some(nav) = file_list_nav(action, el.files.index, n, page, selected_below) {
+        el.files.apply_nav(
+            nav,
+            &el.output.diff,
+            show_preamble,
+            &mut el.help_renderer,
+            el.size.width,
+        );
+        return KeyResult::Continue;
+    }
+    match action {
+        KeyAction::Quit => KeyResult::Quit,
+        KeyAction::FileList => open_selected_file(el),
+        KeyAction::DismissMessage => close_file_list(el),
+        KeyAction::Help => open_help(el, HelpBack::Files),
+        KeyAction::Command => begin_command(el, CommandBack::Files),
+        KeyAction::Refresh => KeyResult::Refresh,
+        KeyAction::ContextLess | KeyAction::ContextMore => el.change_context(action),
+        KeyAction::Redraw => {
+            el.frames.invalidate();
+            KeyResult::Continue
+        }
+        KeyAction::ScrollViewDown => {
+            el.help_renderer.scroll_down();
+            KeyResult::Continue
+        }
+        KeyAction::ScrollViewUp => {
+            el.help_renderer.scroll_up();
+            KeyResult::Continue
+        }
+        KeyAction::Smartlog => open_smartlog(el).await,
+        KeyAction::ScrollDown
+        | KeyAction::ScrollUp
+        | KeyAction::ScrollTop
+        | KeyAction::ScrollBottom
+        | KeyAction::ScrollPageDown
+        | KeyAction::ScrollPageUp
+        | KeyAction::Dash
+        | KeyAction::SearchForward
+        | KeyAction::SearchBackward
+        | KeyAction::SearchNext
+        | KeyAction::SearchPrev
+        | KeyAction::SetMark
+        | KeyAction::GotoMark => KeyResult::Continue,
+    }
+}
+
+fn stat_commit_preamble(output: &DiffOutput, show_preamble: bool) -> CommitPreamble {
+    if !show_preamble {
+        return CommitPreamble::empty();
+    }
+    CommitPreamble::from_preamble(&output.preamble_lines())
 }
 
 /// Identity of each diff-stat row, so a refresh can keep the same

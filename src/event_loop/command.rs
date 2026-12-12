@@ -9,209 +9,191 @@ use crate::command::parse::CommandParse;
 use crate::command::parse::DiffTarget;
 use crate::command::parse::parse_command;
 use crate::command::widget::CommandWidget;
-use crate::diff::model::DiffOutput;
 use crate::event_loop::event_loop::EventLoop;
+use crate::event_loop::help::open_help;
 use crate::event_loop::mode::CommandBack;
 use crate::event_loop::mode::ExternalCommand;
 use crate::event_loop::mode::KeyResult;
 use crate::event_loop::mode::Mode;
+use crate::event_loop::smartlog::open_smartlog;
 use crate::repo::repo::DiffTool;
 use crate::search::prompt::PromptOutcome;
 use crate::terminal::line::Line;
 use crate::theme::diff_note_style;
 
-impl EventLoop {
-    pub(crate) fn begin_command(&mut self, back: CommandBack) -> KeyResult {
-        self.mode = Mode::Command {
-            widget: CommandWidget::new(),
-            back,
-        };
-        KeyResult::Continue
-    }
+pub(crate) fn begin_command(el: &mut EventLoop, back: CommandBack) -> KeyResult {
+    el.mode = Mode::Command {
+        widget: CommandWidget::new(),
+        back,
+    };
+    KeyResult::Continue
+}
 
-    fn close_command(&mut self, back: CommandBack) -> KeyResult {
-        self.mode = back.into_mode();
-        KeyResult::Continue
-    }
+fn close_command(el: &mut EventLoop, back: CommandBack) -> KeyResult {
+    el.mode = back.into_mode();
+    KeyResult::Continue
+}
 
-    pub(crate) async fn on_command_key(&mut self, key: KeyEvent) -> KeyResult {
-        let (mut widget, back) = match mem::replace(&mut self.mode, Mode::Output) {
-            Mode::Command { widget, back } => (widget, back),
-            other => {
-                self.mode = other;
-                return KeyResult::Continue;
-            }
-        };
-        if key.kind != KeyEventKind::Press {
-            self.mode = Mode::Command { widget, back };
+pub(crate) async fn on_command_key(el: &mut EventLoop, key: KeyEvent) -> KeyResult {
+    let (mut widget, back) = match mem::replace(&mut el.mode, Mode::Output) {
+        Mode::Command { widget, back } => (widget, back),
+        other => {
+            el.mode = other;
             return KeyResult::Continue;
         }
-        match widget.on_key(&key) {
-            PromptOutcome::Editing => {
-                self.mode = Mode::Command { widget, back };
-                KeyResult::Continue
-            }
-            PromptOutcome::Redraw => {
-                self.mode = Mode::Command { widget, back };
-                self.frames.invalidate();
-                KeyResult::Continue
-            }
-            PromptOutcome::Ignore => {
-                self.mode = Mode::Command { widget, back };
-                KeyResult::Continue
-            }
-            PromptOutcome::Cancel => self.close_command(back),
-            PromptOutcome::Submit => {
-                let input = widget.take_input();
-                match parse_command(&input) {
-                    CommandParse::Empty => self.close_command(back),
-                    CommandParse::Command(Command::Addrm) => {
-                        self.run_sl_command(back, vec![String::from("addrm")])
+    };
+    if key.kind != KeyEventKind::Press {
+        el.mode = Mode::Command { widget, back };
+        return KeyResult::Continue;
+    }
+    match widget.on_key(&key) {
+        PromptOutcome::Editing => {
+            el.mode = Mode::Command { widget, back };
+            KeyResult::Continue
+        }
+        PromptOutcome::Redraw => {
+            el.mode = Mode::Command { widget, back };
+            el.frames.invalidate();
+            KeyResult::Continue
+        }
+        PromptOutcome::Ignore => {
+            el.mode = Mode::Command { widget, back };
+            KeyResult::Continue
+        }
+        PromptOutcome::Cancel => close_command(el, back),
+        PromptOutcome::Submit => {
+            let input = widget.take_input();
+            match parse_command(&input) {
+                CommandParse::Empty => close_command(el, back),
+                CommandParse::Command(Command::Addrm) => {
+                    run_sl_command(el, back, vec![String::from("addrm")])
+                }
+                CommandParse::Command(Command::Diff { target, stat }) => {
+                    run_diff_command(el, back, target, stat)
+                }
+                CommandParse::Command(Command::Goto(rev)) => run_sl_goto(el, back, rev),
+                CommandParse::Command(Command::Help) => open_help(el, back.help_back()),
+                CommandParse::Command(Command::Prev) => {
+                    run_sl_command(el, back, vec![String::from("prev")])
+                }
+                CommandParse::Command(Command::Next) => {
+                    run_sl_command(el, back, vec![String::from("next")])
+                }
+                CommandParse::Command(Command::Show { rev, stat }) => {
+                    run_show_command(el, back, rev, stat)
+                }
+                CommandParse::Command(Command::Sl) => {
+                    if matches!(back, CommandBack::Smartlog) {
+                        close_command(el, back)
+                    } else {
+                        el.mode = back.into_mode();
+                        open_smartlog(el).await
                     }
-                    CommandParse::Command(Command::Diff { target, stat }) => {
-                        self.run_diff_command(back, target, stat)
-                    }
-                    CommandParse::Command(Command::Goto(rev)) => self.run_sl_goto(back, rev),
-                    CommandParse::Command(Command::Help) => self.open_help(back.help_back()),
-                    CommandParse::Command(Command::Prev) => {
-                        self.run_sl_command(back, vec![String::from("prev")])
-                    }
-                    CommandParse::Command(Command::Next) => {
-                        self.run_sl_command(back, vec![String::from("next")])
-                    }
-                    CommandParse::Command(Command::Show { rev, stat }) => {
-                        self.run_show_command(back, rev, stat)
-                    }
-                    CommandParse::Command(Command::Sl) => {
-                        if matches!(back, CommandBack::Smartlog) {
-                            self.close_command(back)
-                        } else {
-                            self.mode = back.into_mode();
-                            self.open_smartlog().await
-                        }
-                    }
-                    CommandParse::Error(msg) => {
-                        self.status_error = Some(msg);
-                        self.close_command(back)
-                    }
+                }
+                CommandParse::Error(msg) => {
+                    el.status_error = Some(msg);
+                    close_command(el, back)
                 }
             }
         }
     }
+}
 
-    fn open_capture_spec(&mut self, spec: CaptureSpec, stat: bool) -> KeyResult {
-        let loading_label = format!("loading {}", spec.mode_status());
-        {
-            let mut slot = self.spec.lock().unwrap();
-            *slot = spec;
-        }
-        self.disable_smartlog_poll();
-        self.smartlog_from_files = false;
-        self.search.clear_match();
-        let loading = DiffOutput::message(&loading_label);
-        self.output = loading.clone();
-        self.renderer.set_diff(loading);
-        self.search.apply_highlight(&mut self.renderer);
-        self.renderer.scroll_top();
-        self.output_status = None;
-        if stat {
-            self.file_list_index = 0;
-            self.mode = Mode::Files;
-            self.help_renderer
-                .set_lines(vec![Line::from_styled(&loading_label, diff_note_style())]);
-            self.help_renderer.scroll_top();
-        } else {
-            self.mode = Mode::Output;
-        }
-        KeyResult::Refresh
+fn open_capture_spec(el: &mut EventLoop, spec: CaptureSpec, stat: bool) -> KeyResult {
+    let loading_label = format!("loading {}", spec.mode_status());
+    el.capture.set_spec(spec);
+    el.smartlog.disable_poll();
+    el.smartlog.from_files = false;
+    el.output.show_loading(&loading_label);
+    if stat {
+        el.files.index = 0;
+        el.mode = Mode::Files;
+        el.help_renderer
+            .set_lines(vec![Line::from_styled(&loading_label, diff_note_style())]);
+        el.help_renderer.scroll_top();
+    } else {
+        el.mode = Mode::Output;
     }
+    KeyResult::Refresh
+}
 
-    fn run_diff_command(&mut self, back: CommandBack, target: DiffTarget, stat: bool) -> KeyResult {
-        let Some(tool) = self.tool else {
-            self.status_error = Some(String::from("not an sl or git repository"));
-            return self.close_command(back);
-        };
-        let spec = match target {
-            DiffTarget::Default => CaptureSpec::Live { tool, rev: None },
-            DiffTarget::Rev(rev) => CaptureSpec::Live {
-                tool,
-                rev: Some(rev),
-            },
-            DiffTarget::Change(commit) => CaptureSpec::Commit { tool, commit },
-        };
-        self.open_capture_spec(spec, stat)
-    }
+fn run_diff_command(
+    el: &mut EventLoop,
+    back: CommandBack,
+    target: DiffTarget,
+    stat: bool,
+) -> KeyResult {
+    let Some(tool) = el.capture.tool else {
+        el.status_error = Some(String::from("not an sl or git repository"));
+        return close_command(el, back);
+    };
+    let spec = match target {
+        DiffTarget::Default => CaptureSpec::Live { tool, rev: None },
+        DiffTarget::Rev(rev) => CaptureSpec::Live {
+            tool,
+            rev: Some(rev),
+        },
+        DiffTarget::Change(commit) => CaptureSpec::Commit { tool, commit },
+    };
+    open_capture_spec(el, spec, stat)
+}
 
-    fn run_show_command(
-        &mut self,
-        back: CommandBack,
-        rev: Option<String>,
-        stat: bool,
-    ) -> KeyResult {
-        let Some(tool) = self.tool else {
-            self.status_error = Some(String::from("not an sl or git repository"));
-            return self.close_command(back);
-        };
-        let commit = match rev {
-            Some(rev) => rev,
-            None => match back {
-                CommandBack::Smartlog => {
-                    let selected = self.smartlog.as_ref().and_then(|view| {
-                        let index = self.smartlog_sel.as_ref()?.resolve(view)?;
-                        let commit = view.commits.get(index)?;
-                        if index == 0 && commit.current {
-                            Some(String::from("."))
-                        } else {
-                            Some(commit.node.0.clone())
-                        }
-                    });
-                    let Some(rev) = selected else {
-                        self.status_error = Some(String::from("no commit selected"));
-                        return self.close_command(back);
-                    };
-                    rev
-                }
-                _ => match tool {
-                    DiffTool::Sl => String::from("."),
-                    DiffTool::Git => String::from("HEAD"),
-                },
-            },
-        };
-        let spec = CaptureSpec::Commit { tool, commit };
-        self.open_capture_spec(spec, stat)
-    }
-
-    fn run_sl_goto(&mut self, back: CommandBack, rev: Option<String>) -> KeyResult {
-        let rev = match rev {
-            Some(rev) => rev,
-            None => {
-                if !matches!(back, CommandBack::Smartlog) {
-                    self.status_error = Some(String::from("goto requires smartlog"));
-                    return self.close_command(back);
-                }
-                let selected = self.smartlog.as_ref().and_then(|view| {
-                    let index = self.smartlog_sel.as_ref()?.resolve(view)?;
-                    Some(view.commits.get(index)?.node.0.clone())
-                });
-                let Some(rev) = selected else {
-                    self.status_error = Some(String::from("no commit selected"));
-                    return self.close_command(back);
+fn run_show_command(
+    el: &mut EventLoop,
+    back: CommandBack,
+    rev: Option<String>,
+    stat: bool,
+) -> KeyResult {
+    let Some(tool) = el.capture.tool else {
+        el.status_error = Some(String::from("not an sl or git repository"));
+        return close_command(el, back);
+    };
+    let commit = match rev {
+        Some(rev) => rev,
+        None => match back {
+            CommandBack::Smartlog => {
+                let Some(rev) = el.smartlog.selected_commit_rev(true) else {
+                    el.status_error = Some(String::from("no commit selected"));
+                    return close_command(el, back);
                 };
                 rev
             }
-        };
-        self.run_sl_command(back, vec![String::from("goto"), rev])
-    }
+            _ => match tool {
+                DiffTool::Sl => String::from("."),
+                DiffTool::Git => String::from("HEAD"),
+            },
+        },
+    };
+    let spec = CaptureSpec::Commit { tool, commit };
+    open_capture_spec(el, spec, stat)
+}
 
-    fn run_sl_command(&mut self, back: CommandBack, args: Vec<String>) -> KeyResult {
-        if self.tool != Some(DiffTool::Sl) {
-            self.status_error = Some(String::from("command requires sl"));
-            return self.close_command(back);
+fn run_sl_goto(el: &mut EventLoop, back: CommandBack, rev: Option<String>) -> KeyResult {
+    let rev = match rev {
+        Some(rev) => rev,
+        None => {
+            if !matches!(back, CommandBack::Smartlog) {
+                el.status_error = Some(String::from("goto requires smartlog"));
+                return close_command(el, back);
+            }
+            let Some(rev) = el.smartlog.selected_commit_rev(false) else {
+                el.status_error = Some(String::from("no commit selected"));
+                return close_command(el, back);
+            };
+            rev
         }
-        self.mode = back.into_mode();
-        KeyResult::RunExternal(ExternalCommand {
-            program: "sl",
-            args,
-        })
+    };
+    run_sl_command(el, back, vec![String::from("goto"), rev])
+}
+
+fn run_sl_command(el: &mut EventLoop, back: CommandBack, args: Vec<String>) -> KeyResult {
+    if el.capture.tool != Some(DiffTool::Sl) {
+        el.status_error = Some(String::from("command requires sl"));
+        return close_command(el, back);
     }
+    el.mode = back.into_mode();
+    KeyResult::RunExternal(ExternalCommand {
+        program: "sl",
+        args,
+    })
 }

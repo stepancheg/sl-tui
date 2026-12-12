@@ -49,3 +49,6 @@
   a `mod.rs` that only declares submodules, or a single file of code
   with no `mod` declarations (inline `#[cfg(test)] mod tests` is
   allowed). Do not write `mod foo;` in a file that also has items.
+- Inherent `impl` blocks (non-trait `impl Type`) must be in the same
+  file where `Type` is defined. Do not split inherent `impl` blocks
+  across multiple files.

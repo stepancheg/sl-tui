@@ -8,17 +8,6 @@ use crate::diff::model::HunkLineKind;
 use crate::diff::model::Segment;
 use crate::terminal::esc::strip_esc;
 
-impl DiffOutput {
-    /// A message that is not a diff (capture error, etc.).
-    pub(crate) fn message(text: &str) -> DiffOutput {
-        let mut segments = Vec::new();
-        for line in split_raw_lines(text.as_bytes()) {
-            segments.push(Segment::Text(line.raw));
-        }
-        DiffOutput::from_segments(segments)
-    }
-}
-
 /// Parse raw command output into file diffs.
 ///
 /// ANSI escapes are stripped before any structural match. The terminal
@@ -557,6 +546,7 @@ mod tests {
     use crate::diff::model::HunkLine;
     use crate::diff::model::HunkLineKind;
     use crate::diff::parse::parse_diff;
+    use crate::diff::view::DiffView;
     use crate::diff::view::file_header_index;
 
     fn files_of(input: &[u8]) -> Vec<FileDiff> {
@@ -799,7 +789,7 @@ exit status: 3
         let output = parse_diff(input);
         assert_eq!(1, output.files().len());
         assert_eq!(Some(String::from("foo")), output.files()[0].new);
-        let view = output.view();
+        let view = DiffView::from_output(&output);
         let text: Vec<String> = view.lines.iter().map(|l| l.plain_text()).collect();
         assert_eq!("exit status: 1", text[0]);
         assert_eq!("foo", text[1]);
@@ -812,7 +802,7 @@ exit status: 3
     fn test_non_diff_has_no_files() {
         let output = parse_diff(b"hello\nworld\n");
         assert_eq!(true, output.files().is_empty());
-        let view = output.view();
+        let view = DiffView::from_output(&output);
         assert_eq!(2, view.lines.len());
         assert_eq!("hello", view.lines[0].plain_text());
         assert_eq!("world", view.lines[1].plain_text());
@@ -927,7 +917,7 @@ diff --git a/foo b/foo
     fn test_empty_input() {
         let output = parse_diff(b"");
         assert_eq!(true, output.files().is_empty());
-        let view = output.view();
+        let view = DiffView::from_output(&output);
         assert_eq!(1, view.lines.len());
         assert_eq!("(no changes)", view.lines[0].plain_text());
         assert_eq!(true, view.headers.is_empty());

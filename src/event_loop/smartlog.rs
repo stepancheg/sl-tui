@@ -1,14 +1,16 @@
 use std::cmp;
-use std::sync::atomic::Ordering;
+use std::collections::HashMap;
 
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::capture::spec::CaptureSpec;
-use crate::diff::model::DiffOutput;
+use crate::event_loop::command::begin_command;
 use crate::event_loop::event_loop::EventLoop;
+use crate::event_loop::help::open_help;
 use crate::event_loop::keys::KeyAction;
 use crate::event_loop::keys::key_action;
 use crate::event_loop::keys::list_page_size;
@@ -16,18 +18,23 @@ use crate::event_loop::mode::CommandBack;
 use crate::event_loop::mode::HelpBack;
 use crate::event_loop::mode::KeyResult;
 use crate::event_loop::mode::Mode;
+use crate::render::renderer::Renderer;
+use crate::repo::forge::Forge;
 use crate::repo::pr_status::actor::PrStatusBatch;
 use crate::repo::pr_status::actor::PrStatusJob;
+use crate::repo::pr_status::status::PrStatus;
 use crate::repo::repo::DiffTool;
 use crate::repo::sl::smartlog::SmartlogView;
 use crate::repo::sl::smartlog::current_commit_index;
 use crate::repo::sl::smartlog::fetch_smartlog;
 use crate::repo::sl::smartlog::find_commit_index;
+use crate::repo::sl::smartlog_actor::SmartlogPollControl;
 use crate::repo::sl::smartlog_actor::SmartlogPollMsg;
 use crate::smartlog::SmartlogSelection;
 use crate::smartlog::commit_header_row;
 use crate::smartlog::commit_row_range;
 use crate::smartlog::render_lines;
+use crate::terminal::width::Width;
 use crate::util::time::ts_secs::TimestampsSecs;
 
 /// How Enter / `c` / `v` on a smartlog row opens a diff.
@@ -54,62 +61,32 @@ enum SmartlogScroll {
     Bottom,
 }
 
-impl EventLoop {
-    /// Commit to highlight when the tree opens. In `-c` mode that is
-    /// the commit being viewed. A refresh keeps the selected digest
-    /// when it is still present, otherwise the previous index.
-    fn smartlog_open_selection(&self, view: &SmartlogView) -> Option<SmartlogSelection> {
-        if matches!(self.mode, Mode::Smartlog) {
-            if let Some(sel) = &self.smartlog_sel {
-                if let Some(index) = sel.resolve(view) {
-                    // Keep the digest even on index fallback so a later
-                    // refresh can still find that commit if it returns.
-                    return Some(SmartlogSelection {
-                        digest: sel.digest.clone(),
-                        index,
-                    });
-                }
-            }
-        }
-        let rev = match self.spec.lock() {
-            Ok(spec) => match &*spec {
-                CaptureSpec::Commit { commit, .. } => Some(commit.clone()),
-                _ => None,
-            },
-            Err(err) => match &*err.into_inner() {
-                CaptureSpec::Commit { commit, .. } => Some(commit.clone()),
-                _ => None,
-            },
-        };
-        if let Some(rev) = rev {
-            if let Some(i) = find_commit_index(view, &rev) {
-                return SmartlogSelection::at(view, i);
-            }
-        }
-        let i = current_commit_index(view).unwrap_or(0);
-        SmartlogSelection::at(view, i)
-    }
+/// Review/CI status cache for smartlog `#N` links. Filled in the
+/// background; the tree paints `#N` alone until a result arrives.
+struct PrStatusState {
+    statuses: HashMap<u64, PrStatus>,
+    forge: Option<Forge>,
+    tx: UnboundedSender<PrStatusJob>,
+}
 
-    pub(crate) fn request_pr_statuses(&mut self) {
-        self.enqueue_pr_statuses(false);
-    }
-
-    fn request_pr_statuses_now(&mut self) {
-        self.enqueue_pr_statuses(true);
+impl PrStatusState {
+    fn new(tx: UnboundedSender<PrStatusJob>) -> PrStatusState {
+        PrStatusState {
+            statuses: HashMap::new(),
+            forge: None,
+            tx,
+        }
     }
 
     /// `bypass_cooldown` skips the [`PR_STATUS_REFRESH`] reuse window
     /// so open and `r` always hit the forge.
-    fn enqueue_pr_statuses(&mut self, bypass_cooldown: bool) {
-        let Some(view) = &self.smartlog else {
-            return;
-        };
+    fn enqueue(&mut self, view: &SmartlogView, bypass_cooldown: bool) {
         let Some(forge) = view.forge.clone() else {
             return;
         };
-        if self.pr_status_forge.as_ref() != Some(&forge) {
-            self.pr_statuses.clear();
-            self.pr_status_forge = Some(forge.clone());
+        if self.forge.as_ref() != Some(&forge) {
+            self.statuses.clear();
+            self.forge = Some(forge.clone());
         }
         let mut numbers = Vec::new();
         for commit in &view.commits {
@@ -122,69 +99,127 @@ impl EventLoop {
         if numbers.is_empty() {
             return;
         }
-        let _ = self.pr_status_tx.send(PrStatusJob {
+        let _ = self.tx.send(PrStatusJob {
             forge,
             numbers,
             bypass_cooldown,
         });
     }
 
-    pub(crate) fn on_pr_statuses(&mut self, batch: PrStatusBatch) {
+    fn apply(&mut self, batch: PrStatusBatch) -> bool {
         // A fetch started for the previous remote can finish after
         // the tree's forge changed. Its PR numbers are not this map.
-        if self.pr_status_forge.as_ref() != Some(&batch.forge) {
-            return;
+        if self.forge.as_ref() != Some(&batch.forge) {
+            return false;
         }
         for (number, status) in batch.statuses {
-            self.pr_statuses.insert(number, status);
+            self.statuses.insert(number, status);
         }
-        if matches!(self.mode, Mode::Smartlog) {
-            let scroll = match (&self.smartlog, self.smartlog_sel.as_ref()) {
-                (Some(old), Some(sel)) => sel
-                    .resolve(old)
-                    .map(|index| SmartlogScroll::KeepOffset {
-                        old_row: commit_header_row(old, index),
-                        old_top: self.help_renderer.top_line_index(),
-                    })
-                    .unwrap_or(SmartlogScroll::EnsureSelected),
-                _ => SmartlogScroll::EnsureSelected,
-            };
-            self.sync_smartlog_scroll(false, scroll);
+        true
+    }
+}
+
+/// Smartlog view state, poll control, and PR status cache.
+pub(crate) struct SmartlogState {
+    /// Latest smartlog snapshot for the `t` view.
+    view: Option<SmartlogView>,
+    /// Selected commit in the smartlog view (digest and index).
+    sel: Option<SmartlogSelection>,
+    /// True when smartlog was opened from the diffstat page, so Esc
+    /// returns there.
+    pub(crate) from_files: bool,
+    poll: SmartlogPollControl,
+    pr: PrStatusState,
+}
+
+impl SmartlogState {
+    pub(crate) fn new(
+        poll: SmartlogPollControl,
+        pr_status_tx: UnboundedSender<PrStatusJob>,
+    ) -> SmartlogState {
+        SmartlogState {
+            view: None,
+            sel: None,
+            from_files: false,
+            poll,
+            pr: PrStatusState::new(pr_status_tx),
         }
     }
 
-    fn enable_smartlog_poll(&self) {
-        let was = self.smartlog_live.swap(true, Ordering::SeqCst);
-        if !was {
-            self.smartlog_wake_tx.notify_one();
+    pub(crate) fn is_live(&self) -> bool {
+        self.poll.is_live()
+    }
+
+    pub(crate) fn disable_poll(&self) {
+        self.poll.disable();
+    }
+
+    pub(crate) fn request_pr_statuses(&mut self) {
+        if let Some(view) = &self.view {
+            self.pr.enqueue(view, false);
         }
     }
 
-    pub(crate) fn disable_smartlog_poll(&self) {
-        let was = self.smartlog_live.swap(false, Ordering::SeqCst);
-        if was {
-            self.smartlog_wake_tx.notify_one();
+    pub(crate) fn enter_hint(&self, tool: Option<DiffTool>) -> String {
+        match &self.view {
+            Some(view) => smartlog_enter_hint(view, self.sel.as_ref(), tool),
+            None => String::new(),
         }
     }
 
-    pub(crate) fn on_smartlog_poll(&mut self, msg: SmartlogPollMsg) {
-        if msg.epoch != self.smartlog_epoch.load(Ordering::SeqCst) {
+    /// Revision of the currently selected commit. When `dot_for_current`
+    /// is true, row 0 `@` is returned as `"."`.
+    pub(crate) fn selected_commit_rev(&self, dot_for_current: bool) -> Option<String> {
+        let view = self.view.as_ref()?;
+        let index = self.sel.as_ref()?.resolve(view)?;
+        let commit = view.commits.get(index)?;
+        if dot_for_current && index == 0 && commit.current {
+            Some(String::from("."))
+        } else {
+            Some(commit.node.0.clone())
+        }
+    }
+
+    pub(crate) fn sync(&self, renderer: &mut Renderer, width: Width, force_scroll: bool) {
+        self.sync_scroll(
+            renderer,
+            width,
+            force_scroll,
+            SmartlogScroll::EnsureSelected,
+        );
+    }
+
+    pub(crate) fn on_pr_statuses(
+        &mut self,
+        batch: PrStatusBatch,
+        in_smartlog_mode: bool,
+        renderer: &mut Renderer,
+        width: Width,
+    ) {
+        if !self.pr.apply(batch) {
             return;
         }
-        if !self.smartlog_live.load(Ordering::SeqCst) {
+        if in_smartlog_mode {
+            let scroll = self.keep_offset_scroll(renderer);
+            self.sync_scroll(renderer, width, false, scroll);
+        }
+    }
+
+    pub(crate) fn on_poll(
+        &mut self,
+        msg: SmartlogPollMsg,
+        in_smartlog_mode: bool,
+        renderer: &mut Renderer,
+        width: Width,
+    ) {
+        if msg.epoch != self.poll.epoch() {
             return;
         }
-        let scroll = match (&self.smartlog, self.smartlog_sel.as_ref()) {
-            (Some(old), Some(sel)) => sel
-                .resolve(old)
-                .map(|index| SmartlogScroll::KeepOffset {
-                    old_row: commit_header_row(old, index),
-                    old_top: self.help_renderer.top_line_index(),
-                })
-                .unwrap_or(SmartlogScroll::EnsureSelected),
-            _ => SmartlogScroll::EnsureSelected,
-        };
-        let next_sel = match &self.smartlog_sel {
+        if !self.poll.is_live() {
+            return;
+        }
+        let scroll = self.keep_offset_scroll(renderer);
+        let next_sel = match &self.sel {
             Some(sel) => match sel.resolve(&msg.view) {
                 Some(index) => Some(SmartlogSelection {
                     digest: sel.digest.clone(),
@@ -196,319 +231,405 @@ impl EventLoop {
             },
             None => SmartlogSelection::at(&msg.view, current_commit_index(&msg.view).unwrap_or(0)),
         };
-        self.smartlog_sel = next_sel;
-        self.smartlog = Some(msg.view);
+        self.sel = next_sel;
+        self.view = Some(msg.view);
         self.request_pr_statuses();
-        if matches!(self.mode, Mode::Smartlog) {
-            self.sync_smartlog_scroll(false, scroll);
+        if in_smartlog_mode {
+            self.sync_scroll(renderer, width, false, scroll);
         }
     }
 
-    pub(crate) async fn open_smartlog(&mut self) -> KeyResult {
-        let from_files = match self.mode {
-            Mode::Files => true,
-            Mode::Smartlog => self.smartlog_from_files,
-            _ => false,
-        };
-        if self.tool != Some(DiffTool::Sl) {
-            self.status_error = Some(String::from("smartlog requires sl"));
-            return KeyResult::Continue;
+    fn keep_offset_scroll(&self, renderer: &Renderer) -> SmartlogScroll {
+        match (&self.view, self.sel.as_ref()) {
+            (Some(old), Some(sel)) => sel
+                .resolve(old)
+                .map(|index| SmartlogScroll::KeepOffset {
+                    old_row: commit_header_row(old, index),
+                    old_top: renderer.top_line_index(),
+                })
+                .unwrap_or(SmartlogScroll::EnsureSelected),
+            _ => SmartlogScroll::EnsureSelected,
         }
-        match fetch_smartlog().await {
-            Ok(view) => {
-                self.smartlog_from_files = from_files;
-                self.smartlog_sel = self.smartlog_open_selection(&view);
-                self.smartlog = Some(view);
-                self.mode = Mode::Smartlog;
-                // Drop any poll that started before this snapshot.
-                self.smartlog_epoch.fetch_add(1, Ordering::SeqCst);
-                self.enable_smartlog_poll();
-                self.request_pr_statuses_now();
-                self.sync_smartlog(true);
-                // Put the selected commit's header at the top.
-                if let Some(view) = &self.smartlog {
-                    if let Some(index) =
-                        self.smartlog_sel.as_ref().and_then(|sel| sel.resolve(view))
-                    {
-                        let row = commit_header_row(view, index);
-                        self.help_renderer.scroll_to_line(row);
-                    }
+    }
+
+    /// Commit to highlight when the tree opens. In `-c` mode that is
+    /// the commit being viewed. A refresh keeps the selected digest
+    /// when it is still present, otherwise the previous index.
+    fn open_selection(
+        &self,
+        in_smartlog_mode: bool,
+        commit_rev: Option<&str>,
+        view: &SmartlogView,
+    ) -> Option<SmartlogSelection> {
+        if in_smartlog_mode {
+            if let Some(sel) = &self.sel {
+                if let Some(index) = sel.resolve(view) {
+                    // Keep the digest even on index fallback so a later
+                    // refresh can still find that commit if it returns.
+                    return Some(SmartlogSelection {
+                        digest: sel.digest.clone(),
+                        index,
+                    });
                 }
-                KeyResult::Continue
-            }
-            Err(err) => {
-                self.status_error = Some(format!("smartlog: {err}"));
-                KeyResult::Continue
             }
         }
-    }
-
-    fn close_smartlog(&mut self) -> KeyResult {
-        self.disable_smartlog_poll();
-        if self.smartlog_from_files {
-            self.smartlog_from_files = false;
-            self.mode = Mode::Files;
-            self.sync_file_list(true);
-        } else {
-            self.mode = Mode::Output;
+        if let Some(rev) = commit_rev {
+            if let Some(i) = find_commit_index(view, rev) {
+                return SmartlogSelection::at(view, i);
+            }
         }
-        KeyResult::Continue
+        let i = current_commit_index(view).unwrap_or(0);
+        SmartlogSelection::at(view, i)
     }
 
-    pub(crate) fn sync_smartlog(&mut self, force_scroll: bool) {
-        self.sync_smartlog_scroll(force_scroll, SmartlogScroll::EnsureSelected);
+    fn resolved_index(&self) -> Option<usize> {
+        let view = self.view.as_ref()?;
+        let sel = self.sel.as_ref()?;
+        sel.resolve(view)
     }
 
-    fn sync_smartlog_scroll(&mut self, force_scroll: bool, scroll: SmartlogScroll) {
-        let Some(view) = &self.smartlog else {
+    fn sync_scroll(
+        &self,
+        renderer: &mut Renderer,
+        width: Width,
+        force_scroll: bool,
+        scroll: SmartlogScroll,
+    ) {
+        let Some(view) = &self.view else {
             return;
         };
         let lines = render_lines(
             view,
-            self.smartlog_sel.as_ref(),
-            &self.pr_statuses,
+            self.sel.as_ref(),
+            &self.pr.statuses,
             TimestampsSecs::now(),
-            self.help_renderer.terminal_bg(),
-            self.size.width,
+            renderer.terminal_bg(),
+            width,
         );
-        let same_lines = self.help_renderer.lines() == lines.as_slice();
+        let same_lines = renderer.lines() == lines.as_slice();
         if !same_lines {
-            self.help_renderer.set_lines(lines);
+            renderer.set_lines(lines);
         }
         match scroll {
             SmartlogScroll::Top => {
-                self.help_renderer.scroll_top();
+                renderer.scroll_top();
             }
             SmartlogScroll::Bottom => {
-                self.help_renderer.scroll_bottom();
+                renderer.scroll_bottom();
             }
             SmartlogScroll::KeepOffset { old_row, old_top } if force_scroll || !same_lines => {
-                if let Some(index) = self.smartlog_sel.as_ref().and_then(|sel| sel.resolve(view)) {
+                if let Some(index) = self.sel.as_ref().and_then(|sel| sel.resolve(view)) {
                     let row = commit_header_row(view, index);
                     let top = smartlog_top_for_offset(old_row, old_top, row);
-                    self.help_renderer.scroll_to_line(top);
+                    renderer.scroll_to_line(top);
                 }
             }
             SmartlogScroll::EnsureSelected if force_scroll || !same_lines => {
-                if let Some(index) = self.smartlog_sel.as_ref().and_then(|sel| sel.resolve(view)) {
+                if let Some(index) = self.sel.as_ref().and_then(|sel| sel.resolve(view)) {
                     let (first, last) = commit_row_range(view, index);
-                    self.help_renderer.ensure_lines_visible(first, last);
+                    renderer.ensure_lines_visible(first, last);
                 }
             }
             SmartlogScroll::KeepOffset { .. } | SmartlogScroll::EnsureSelected => {}
         }
     }
 
-    fn move_smartlog_sel(&mut self, target: usize, scroll: SmartlogScroll) {
-        let Some(view) = &self.smartlog else {
+    fn move_sel(
+        &mut self,
+        renderer: &mut Renderer,
+        width: Width,
+        target: usize,
+        scroll: SmartlogScroll,
+    ) {
+        let Some(view) = &self.view else {
             return;
         };
         if view.commits.is_empty() {
-            self.smartlog_sel = None;
-            self.sync_smartlog_scroll(false, scroll);
+            self.sel = None;
+            self.sync_scroll(renderer, width, false, scroll);
             return;
         }
         let last = view.commits.len().saturating_sub(1);
         let index = cmp::min(target, last);
-        self.smartlog_sel = SmartlogSelection::at(view, index);
-        self.sync_smartlog_scroll(false, scroll);
+        self.sel = SmartlogSelection::at(view, index);
+        self.sync_scroll(renderer, width, false, scroll);
     }
 
-    fn resolved_smartlog_index(&self) -> Option<usize> {
-        let view = self.smartlog.as_ref()?;
-        let sel = self.smartlog_sel.as_ref()?;
-        sel.resolve(view)
-    }
-
-    fn apply_smartlog_selection(&mut self, open: SmartlogOpen) -> KeyResult {
-        let Some(view) = &self.smartlog else {
-            return self.close_smartlog();
-        };
-        let Some(index) = self.resolved_smartlog_index() else {
-            return self.close_smartlog();
-        };
-        let Some(commit) = view.commits.get(index) else {
-            return self.close_smartlog();
-        };
-        // Top `@` is spelled `.`; every other row uses the full digest.
-        let rev = if index == 0 && commit.current {
-            String::from(".")
-        } else {
-            commit.node.0.clone()
-        };
-        let is_current = commit.current;
-        let Some(tool) = self.tool else {
-            return self.close_smartlog();
-        };
-        let spec = match open {
-            SmartlogOpen::Enter => {
-                // `@` is the working-copy parent (the current PR). Show
-                // the working copy against the previous commit, not the
-                // default `diff -r .` (uncommitted changes only) and not
-                // `show` of that commit.
-                if is_current {
-                    CaptureSpec::rev_prev(tool)
-                } else {
-                    CaptureSpec::Commit { tool, commit: rev }
-                }
-            }
-            SmartlogOpen::Change => CaptureSpec::Commit { tool, commit: rev },
-            SmartlogOpen::Rev => CaptureSpec::Live {
-                tool,
-                rev: Some(rev),
-            },
-        };
-        let loading_label = format!("loading {}", spec.mode_status());
-        {
-            let mut slot = self.spec.lock().unwrap();
-            *slot = spec;
-        }
-        self.disable_smartlog_poll();
-        self.smartlog_from_files = false;
-        self.mode = Mode::Output;
-        self.search.clear_match();
-        let loading = DiffOutput::message(&loading_label);
-        self.output = loading.clone();
-        self.renderer.set_diff(loading);
-        self.search.apply_highlight(&mut self.renderer);
-        self.renderer.scroll_top();
-        self.output_status = None;
-        KeyResult::Refresh
-    }
-
-    pub(crate) async fn on_smartlog_key(&mut self, key: KeyEvent) -> KeyResult {
-        if key.kind != KeyEventKind::Press {
-            return KeyResult::Continue;
-        }
-        if key.code == KeyCode::Enter {
-            return self.apply_smartlog_selection(SmartlogOpen::Enter);
-        }
-        // `c` / `v` open -c / -r for the selected commit. `r` stays refresh.
-        if !key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('c') | KeyCode::Char('C') => {
-                    return self.apply_smartlog_selection(SmartlogOpen::Change);
-                }
-                KeyCode::Char('v') | KeyCode::Char('V') => {
-                    return self.apply_smartlog_selection(SmartlogOpen::Rev);
-                }
-                _ => {}
-            }
-        }
-        let Some(action) = key_action(&key) else {
-            return KeyResult::Continue;
-        };
-        let n = match &self.smartlog {
-            Some(view) => view.commits.len(),
-            None => 0,
-        };
-        let page = list_page_size(self.size);
-        match action {
-            KeyAction::Quit => KeyResult::Quit,
-            KeyAction::Smartlog | KeyAction::DismissMessage => self.close_smartlog(),
-            KeyAction::Help => self.open_help(HelpBack::Smartlog),
-            KeyAction::Command => self.begin_command(CommandBack::Smartlog),
-            KeyAction::Refresh => {
-                // Re-query the tree.
-                self.open_smartlog().await
-            }
-            KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action),
-            KeyAction::ScrollDown => {
-                match self.resolved_smartlog_index() {
-                    Some(i) if i + 1 < n => {
-                        self.move_smartlog_sel(i + 1, SmartlogScroll::EnsureSelected);
-                    }
-                    None if n > 0 => {
-                        self.move_smartlog_sel(0, SmartlogScroll::EnsureSelected);
-                    }
-                    _ => {
-                        self.help_renderer.scroll_down();
-                    }
-                }
-                KeyResult::Continue
-            }
-            KeyAction::ScrollUp => {
-                match self.resolved_smartlog_index() {
-                    Some(i) if i > 0 => {
-                        self.move_smartlog_sel(i - 1, SmartlogScroll::EnsureSelected);
-                    }
-                    _ => {
-                        self.help_renderer.scroll_up();
-                    }
-                }
-                KeyResult::Continue
-            }
-            KeyAction::ScrollTop => {
-                self.move_smartlog_sel(0, SmartlogScroll::Top);
-                KeyResult::Continue
-            }
-            KeyAction::ScrollBottom => {
-                self.move_smartlog_sel(n.saturating_sub(1), SmartlogScroll::Bottom);
-                KeyResult::Continue
-            }
-            KeyAction::ScrollPageDown => {
-                match self.resolved_smartlog_index() {
-                    Some(i) if i + 1 < n => {
-                        self.move_smartlog_sel(
-                            i.saturating_add(page),
-                            SmartlogScroll::EnsureSelected,
-                        );
-                    }
-                    None if n > 0 => {
-                        self.move_smartlog_sel(0, SmartlogScroll::EnsureSelected);
-                    }
-                    _ => {
-                        self.help_renderer.scroll_page_down();
-                    }
-                }
-                KeyResult::Continue
-            }
-            KeyAction::ScrollPageUp => {
-                match self.resolved_smartlog_index() {
-                    Some(i) if i > 0 => {
-                        self.move_smartlog_sel(
-                            i.saturating_sub(page),
-                            SmartlogScroll::EnsureSelected,
-                        );
-                    }
-                    _ => {
-                        self.help_renderer.scroll_page_up();
-                    }
-                }
-                KeyResult::Continue
-            }
-            KeyAction::Redraw => {
-                self.frames.invalidate();
-                KeyResult::Continue
-            }
-            KeyAction::ScrollViewDown => {
-                self.help_renderer.scroll_down();
-                KeyResult::Continue
-            }
-            KeyAction::ScrollViewUp => {
-                self.help_renderer.scroll_up();
-                KeyResult::Continue
-            }
-            KeyAction::FileList
-            | KeyAction::Dash
-            | KeyAction::SearchForward
-            | KeyAction::SearchBackward
-            | KeyAction::SearchNext
-            | KeyAction::SearchPrev
-            | KeyAction::SetMark
-            | KeyAction::GotoMark => KeyResult::Continue,
+    fn select_current(&mut self, renderer: &mut Renderer, width: Width) {
+        if let Some(view) = &self.view {
+            let index = current_commit_index(view).unwrap_or(0);
+            self.sel = SmartlogSelection::at(view, index);
+            self.sync(renderer, width, true);
         }
     }
+}
 
-    pub(crate) async fn refresh_smartlog_after_command(&mut self, select_current: bool) {
-        self.open_smartlog().await;
-        if select_current {
-            if let Some(view) = &self.smartlog {
-                let index = current_commit_index(view).unwrap_or(0);
-                self.smartlog_sel = SmartlogSelection::at(view, index);
-                self.sync_smartlog(true);
+pub(crate) async fn open_smartlog(el: &mut EventLoop) -> KeyResult {
+    let from_files = match el.mode {
+        Mode::Files => true,
+        Mode::Smartlog => el.smartlog.from_files,
+        _ => false,
+    };
+    if el.capture.tool != Some(DiffTool::Sl) {
+        el.status_error = Some(String::from("smartlog requires sl"));
+        return KeyResult::Continue;
+    }
+    match fetch_smartlog().await {
+        Ok(view) => {
+            let commit_rev = el.capture.commit_rev();
+            el.smartlog.from_files = from_files;
+            el.smartlog.sel = el.smartlog.open_selection(
+                matches!(el.mode, Mode::Smartlog),
+                commit_rev.as_deref(),
+                &view,
+            );
+            el.smartlog.pr.enqueue(&view, true);
+            el.smartlog.view = Some(view);
+            el.mode = Mode::Smartlog;
+            // Drop any poll that started before this snapshot.
+            el.smartlog.poll.bump_epoch();
+            el.smartlog.poll.enable();
+            el.smartlog.sync(&mut el.help_renderer, el.size.width, true);
+            // Put the selected commit's header at the top.
+            if let Some(view) = &el.smartlog.view {
+                if let Some(index) = el.smartlog.sel.as_ref().and_then(|sel| sel.resolve(view)) {
+                    let row = commit_header_row(view, index);
+                    el.help_renderer.scroll_to_line(row);
+                }
+            }
+            KeyResult::Continue
+        }
+        Err(err) => {
+            el.status_error = Some(format!("smartlog: {err}"));
+            KeyResult::Continue
+        }
+    }
+}
+
+fn close_smartlog(el: &mut EventLoop) -> KeyResult {
+    el.smartlog.disable_poll();
+    if el.smartlog.from_files {
+        el.smartlog.from_files = false;
+        el.mode = Mode::Files;
+        el.files.sync(
+            &el.output.diff,
+            el.capture.shows_preamble(),
+            &mut el.help_renderer,
+            el.size.width,
+            true,
+        );
+    } else {
+        el.mode = Mode::Output;
+    }
+    KeyResult::Continue
+}
+
+fn apply_smartlog_selection(el: &mut EventLoop, open: SmartlogOpen) -> KeyResult {
+    let Some(view) = &el.smartlog.view else {
+        return close_smartlog(el);
+    };
+    let Some(index) = el.smartlog.resolved_index() else {
+        return close_smartlog(el);
+    };
+    let Some(commit) = view.commits.get(index) else {
+        return close_smartlog(el);
+    };
+    // Top `@` is spelled `.`; every other row uses the full digest.
+    let rev = if index == 0 && commit.current {
+        String::from(".")
+    } else {
+        commit.node.0.clone()
+    };
+    let is_current = commit.current;
+    let Some(tool) = el.capture.tool else {
+        return close_smartlog(el);
+    };
+    let spec = match open {
+        SmartlogOpen::Enter => {
+            // `@` is the working-copy parent (the current PR). Show
+            // the working copy against the previous commit, not the
+            // default `diff -r .` (uncommitted changes only) and not
+            // `show` of that commit.
+            if is_current {
+                CaptureSpec::rev_prev(tool)
+            } else {
+                CaptureSpec::Commit { tool, commit: rev }
             }
         }
+        SmartlogOpen::Change => CaptureSpec::Commit { tool, commit: rev },
+        SmartlogOpen::Rev => CaptureSpec::Live {
+            tool,
+            rev: Some(rev),
+        },
+    };
+    let loading_label = format!("loading {}", spec.mode_status());
+    el.capture.set_spec(spec);
+    el.smartlog.disable_poll();
+    el.smartlog.from_files = false;
+    el.mode = Mode::Output;
+    el.output.show_loading(&loading_label);
+    KeyResult::Refresh
+}
+
+pub(crate) async fn on_smartlog_key(el: &mut EventLoop, key: KeyEvent) -> KeyResult {
+    if key.kind != KeyEventKind::Press {
+        return KeyResult::Continue;
+    }
+    if key.code == KeyCode::Enter {
+        return apply_smartlog_selection(el, SmartlogOpen::Enter);
+    }
+    // `c` / `v` open -c / -r for the selected commit. `r` stays refresh.
+    if !key.modifiers.contains(KeyModifiers::CONTROL) {
+        match key.code {
+            KeyCode::Char('c') | KeyCode::Char('C') => {
+                return apply_smartlog_selection(el, SmartlogOpen::Change);
+            }
+            KeyCode::Char('v') | KeyCode::Char('V') => {
+                return apply_smartlog_selection(el, SmartlogOpen::Rev);
+            }
+            _ => {}
+        }
+    }
+    let Some(action) = key_action(&key) else {
+        return KeyResult::Continue;
+    };
+    let n = match &el.smartlog.view {
+        Some(view) => view.commits.len(),
+        None => 0,
+    };
+    let page = list_page_size(el.size);
+    match action {
+        KeyAction::Quit => KeyResult::Quit,
+        KeyAction::Smartlog | KeyAction::DismissMessage => close_smartlog(el),
+        KeyAction::Help => open_help(el, HelpBack::Smartlog),
+        KeyAction::Command => begin_command(el, CommandBack::Smartlog),
+        KeyAction::Refresh => {
+            // Re-query the tree.
+            open_smartlog(el).await
+        }
+        KeyAction::ContextLess | KeyAction::ContextMore => el.change_context(action),
+        KeyAction::ScrollDown => {
+            match el.smartlog.resolved_index() {
+                Some(i) if i + 1 < n => {
+                    el.smartlog.move_sel(
+                        &mut el.help_renderer,
+                        el.size.width,
+                        i + 1,
+                        SmartlogScroll::EnsureSelected,
+                    );
+                }
+                None if n > 0 => {
+                    el.smartlog.move_sel(
+                        &mut el.help_renderer,
+                        el.size.width,
+                        0,
+                        SmartlogScroll::EnsureSelected,
+                    );
+                }
+                _ => {
+                    el.help_renderer.scroll_down();
+                }
+            }
+            KeyResult::Continue
+        }
+        KeyAction::ScrollUp => {
+            match el.smartlog.resolved_index() {
+                Some(i) if i > 0 => {
+                    el.smartlog.move_sel(
+                        &mut el.help_renderer,
+                        el.size.width,
+                        i - 1,
+                        SmartlogScroll::EnsureSelected,
+                    );
+                }
+                _ => {
+                    el.help_renderer.scroll_up();
+                }
+            }
+            KeyResult::Continue
+        }
+        KeyAction::ScrollTop => {
+            el.smartlog
+                .move_sel(&mut el.help_renderer, el.size.width, 0, SmartlogScroll::Top);
+            KeyResult::Continue
+        }
+        KeyAction::ScrollBottom => {
+            el.smartlog.move_sel(
+                &mut el.help_renderer,
+                el.size.width,
+                n.saturating_sub(1),
+                SmartlogScroll::Bottom,
+            );
+            KeyResult::Continue
+        }
+        KeyAction::ScrollPageDown => {
+            match el.smartlog.resolved_index() {
+                Some(i) if i + 1 < n => {
+                    el.smartlog.move_sel(
+                        &mut el.help_renderer,
+                        el.size.width,
+                        i.saturating_add(page),
+                        SmartlogScroll::EnsureSelected,
+                    );
+                }
+                None if n > 0 => {
+                    el.smartlog.move_sel(
+                        &mut el.help_renderer,
+                        el.size.width,
+                        0,
+                        SmartlogScroll::EnsureSelected,
+                    );
+                }
+                _ => {
+                    el.help_renderer.scroll_page_down();
+                }
+            }
+            KeyResult::Continue
+        }
+        KeyAction::ScrollPageUp => {
+            match el.smartlog.resolved_index() {
+                Some(i) if i > 0 => {
+                    el.smartlog.move_sel(
+                        &mut el.help_renderer,
+                        el.size.width,
+                        i.saturating_sub(page),
+                        SmartlogScroll::EnsureSelected,
+                    );
+                }
+                _ => {
+                    el.help_renderer.scroll_page_up();
+                }
+            }
+            KeyResult::Continue
+        }
+        KeyAction::Redraw => {
+            el.frames.invalidate();
+            KeyResult::Continue
+        }
+        KeyAction::ScrollViewDown => {
+            el.help_renderer.scroll_down();
+            KeyResult::Continue
+        }
+        KeyAction::ScrollViewUp => {
+            el.help_renderer.scroll_up();
+            KeyResult::Continue
+        }
+        KeyAction::FileList
+        | KeyAction::Dash
+        | KeyAction::SearchForward
+        | KeyAction::SearchBackward
+        | KeyAction::SearchNext
+        | KeyAction::SearchPrev
+        | KeyAction::SetMark
+        | KeyAction::GotoMark => KeyResult::Continue,
+    }
+}
+
+pub(crate) async fn refresh_smartlog_after_command(el: &mut EventLoop, select_current: bool) {
+    open_smartlog(el).await;
+    if select_current {
+        el.smartlog
+            .select_current(&mut el.help_renderer, el.size.width);
     }
 }
 
@@ -525,7 +646,7 @@ fn smartlog_top_for_offset(old_row: usize, old_top: usize, new_row: usize) -> us
 /// Status-bar text for Enter on the selected smartlog row: the diff
 /// that key opens. The hash is the 10-digit smartlog form so the
 /// label fits; the open itself still uses the full digest.
-pub(crate) fn smartlog_enter_hint(
+fn smartlog_enter_hint(
     view: &SmartlogView,
     sel: Option<&SmartlogSelection>,
     tool: Option<DiffTool>,

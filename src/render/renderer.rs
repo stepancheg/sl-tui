@@ -3,6 +3,7 @@ use std::io;
 use std::io::Write;
 
 use crate::diff::model::DiffOutput;
+use crate::diff::view::DiffView;
 use crate::diff::view::FileHeaderSpan;
 use crate::diff::view::FileKey;
 use crate::diff::view::file_header_index;
@@ -155,7 +156,7 @@ impl Renderer {
     /// the previous flat line index.
     pub(crate) fn set_diff(&mut self, output: DiffOutput) {
         let anchor = self.anchor_at(self.top_pos());
-        let view = output.view();
+        let view = DiffView::from_output(&output);
         self.content_gen = self.content_gen.wrapping_add(1);
         self.file_headers = view.headers;
         self.file_keys = view.keys;

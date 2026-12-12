@@ -1,3 +1,4 @@
+pub(crate) mod capture;
 mod command;
 mod event;
 pub(crate) mod event_loop;
@@ -6,4 +7,4 @@ mod help;
 mod keys;
 mod mode;
 mod output;
-mod smartlog;
+pub(crate) mod smartlog;

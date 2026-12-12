@@ -1,48 +1,43 @@
-use std::collections::HashMap;
 use std::io;
 use std::io::Write;
 use std::mem;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use tokio::sync::mpsc::Receiver;
-use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::capture::spec::CaptureSpec;
 use crate::diff::model::DiffOutput;
+use crate::event_loop::capture::CaptureState;
+use crate::event_loop::command::on_command_key;
 use crate::event_loop::event::AppEvent;
 use crate::event_loop::event::EventSource;
+use crate::event_loop::files::FileListState;
+use crate::event_loop::files::on_files_key;
+use crate::event_loop::files::open_file_list;
+use crate::event_loop::help::on_help_key;
 use crate::event_loop::keys::KeyAction;
 use crate::event_loop::mode::CommandBack;
 use crate::event_loop::mode::ExternalCommand;
 use crate::event_loop::mode::KeyResult;
 use crate::event_loop::mode::Mode;
-use crate::event_loop::smartlog::smartlog_enter_hint;
+use crate::event_loop::output::OutputState;
+use crate::event_loop::output::on_dash_key;
+use crate::event_loop::output::on_mark_key;
+use crate::event_loop::output::on_output_key;
+use crate::event_loop::output::on_prompt_key;
+use crate::event_loop::smartlog::SmartlogState;
+use crate::event_loop::smartlog::on_smartlog_key;
+use crate::event_loop::smartlog::open_smartlog;
+use crate::event_loop::smartlog::refresh_smartlog_after_command;
 use crate::render::bar::StatusBar;
 use crate::render::frame::Frame;
 use crate::render::frame_renderer::FrameRenderer;
 use crate::render::renderer::Renderer;
-use crate::render::renderer::ScrollAnchor;
-use crate::repo::forge::Forge;
 use crate::repo::pr_status::actor::PrStatusBatch;
-use crate::repo::pr_status::actor::PrStatusJob;
-use crate::repo::pr_status::status::PrStatus;
-use crate::repo::repo::DiffTool;
-use crate::repo::repo::step_context;
-use crate::repo::sl::smartlog::SmartlogView;
 use crate::repo::sl::smartlog_actor::SmartlogPollMsg;
 use crate::search::history::store::History;
-use crate::search::state::Search;
-use crate::search::state::status_after_output;
-use crate::smartlog::SmartlogSelection;
 use crate::terminal::bg::TerminalBg;
 use crate::terminal::guard::run_in_main_screen;
 use crate::terminal::height::Height;
@@ -50,7 +45,6 @@ use crate::terminal::key_reader::KeyReader;
 use crate::terminal::size::Size;
 use crate::terminal::size::terminal_size;
 use crate::terminal::width::Width;
-use crate::util::mark::Marks;
 use crate::util::notify_pair::NotifyTx;
 
 enum EventResult {
@@ -80,53 +74,20 @@ pub(crate) enum StartView {
 
 /// On-screen state for output, help, and the search prompt.
 pub(crate) struct EventLoop {
-    pub(crate) renderer: Renderer,
+    pub(crate) output: OutputState,
+    pub(crate) files: FileListState,
+    pub(crate) smartlog: SmartlogState,
     pub(crate) help_renderer: Renderer,
     /// Terminal frame presenter shared by both renderers.
     pub(crate) frames: FrameRenderer,
-    pub(crate) search: Search,
-    pub(crate) history: History,
-    /// Persistent left-hand status for the diff view (search count,
-    /// `Pattern not found`, `context N`, case mode, mark error).
-    pub(crate) output_status: Option<String>,
+    pub(crate) capture: CaptureState,
     /// Error message shown on the status bar until the next key press,
     /// surviving background refreshes.
     pub(crate) status_error: Option<String>,
-    pub(crate) marks: Marks,
     pub(crate) mode: Mode,
     pub(crate) size: Size,
-    /// Unified diff context (`-U`). The capture loop reads this each run.
-    context: Arc<AtomicU32>,
-    /// Latest snapshot, kept so the file-list mode can list paths and stats.
-    pub(crate) output: DiffOutput,
-    /// Selected row in the file list.
-    pub(crate) file_list_index: usize,
-    /// Capture command. Smartlog and `:` commands replace this and wake the capture loop.
-    pub(crate) spec: Arc<Mutex<CaptureSpec>>,
-    /// Repo tool for smartlog and `:diff` / `:show`. `None` when there is
-    /// no repo (a PR diff started outside a working tree).
-    pub(crate) tool: Option<DiffTool>,
-    /// Latest smartlog snapshot for the `t` view.
-    pub(crate) smartlog: Option<SmartlogView>,
-    /// Selected commit in the smartlog view (digest and index).
-    pub(crate) smartlog_sel: Option<SmartlogSelection>,
-    /// True when smartlog was opened from the diffstat page, so Esc
-    /// returns there.
-    pub(crate) smartlog_from_files: bool,
     /// View to open after the first diff snapshot is applied.
     start_view: StartView,
-    /// Set while the smartlog (or its help page) is open so the poll
-    /// loop re-queries. Cleared when that view is left.
-    pub(crate) smartlog_live: Arc<AtomicBool>,
-    /// Bumped on each synchronous smartlog fetch so an in-flight poll
-    /// cannot overwrite a newer `r` / open result.
-    pub(crate) smartlog_epoch: Arc<AtomicU64>,
-    pub(crate) smartlog_wake_tx: NotifyTx,
-    /// Review/CI status for smartlog `#N` links. Filled in the
-    /// background; the tree paints `#N` alone until a result arrives.
-    pub(crate) pr_statuses: HashMap<u64, PrStatus>,
-    pub(crate) pr_status_forge: Option<Forge>,
-    pub(crate) pr_status_tx: UnboundedSender<PrStatusJob>,
 }
 
 impl EventLoop {
@@ -134,41 +95,21 @@ impl EventLoop {
         terminal_bg: TerminalBg,
         history: History,
         size: Size,
-        context: Arc<AtomicU32>,
-        spec: Arc<Mutex<CaptureSpec>>,
-        tool: Option<DiffTool>,
+        capture: CaptureState,
         start_view: StartView,
-        smartlog_live: Arc<AtomicBool>,
-        smartlog_epoch: Arc<AtomicU64>,
-        smartlog_wake_tx: NotifyTx,
-        pr_status_tx: UnboundedSender<PrStatusJob>,
+        smartlog: SmartlogState,
     ) -> EventLoop {
         EventLoop {
-            renderer: Renderer::new(terminal_bg, size),
+            output: OutputState::new(terminal_bg, size, history),
+            files: FileListState::new(),
+            smartlog,
             help_renderer: Renderer::new(terminal_bg, size),
             frames: FrameRenderer::new(),
-            search: Search::new(),
-            history,
-            output_status: None,
+            capture,
             status_error: None,
-            marks: Marks::default(),
             mode: Mode::Output,
             size,
-            context,
-            output: DiffOutput::message(""),
-            file_list_index: 0,
-            spec,
-            tool,
-            smartlog: None,
-            smartlog_sel: None,
-            smartlog_from_files: false,
             start_view,
-            smartlog_live,
-            smartlog_epoch,
-            smartlog_wake_tx,
-            pr_statuses: HashMap::new(),
-            pr_status_forge: None,
-            pr_status_tx,
         }
     }
 
@@ -193,7 +134,7 @@ impl EventLoop {
                 pr_result_rx,
             )
             .await;
-        self.history.shutdown().await;
+        self.output.history.shutdown().await;
         result
     }
 
@@ -240,13 +181,13 @@ impl EventLoop {
                         events.resume_keys();
                         if let Ok(size) = terminal_size() {
                             self.size = size;
-                            self.renderer.update_size(self.size);
+                            self.output.renderer.update_size(self.size);
                             self.help_renderer.update_size(self.size);
                         }
                         self.frames.invalidate();
                         refresh_tx.notify_one();
                         if matches!(self.mode, Mode::Smartlog) {
-                            self.refresh_smartlog_after_command(succeeded).await;
+                            refresh_smartlog_after_command(self, succeeded).await;
                         }
                         break;
                     }
@@ -269,16 +210,26 @@ impl EventLoop {
             }
             AppEvent::CaptureClosed => EventResult::CaptureClosed,
             AppEvent::SmartlogPoll(msg) => {
-                self.on_smartlog_poll(msg);
+                self.smartlog.on_poll(
+                    msg,
+                    matches!(self.mode, Mode::Smartlog),
+                    &mut self.help_renderer,
+                    self.size.width,
+                );
                 EventResult::Continue
             }
             AppEvent::PrStatuses(batch) => {
-                self.on_pr_statuses(batch);
+                self.smartlog.on_pr_statuses(
+                    batch,
+                    matches!(self.mode, Mode::Smartlog),
+                    &mut self.help_renderer,
+                    self.size.width,
+                );
                 EventResult::Continue
             }
             AppEvent::PrStatusTick => {
-                if self.smartlog_live.load(Ordering::SeqCst) {
-                    self.request_pr_statuses();
+                if self.smartlog.is_live() {
+                    self.smartlog.request_pr_statuses();
                 }
                 EventResult::Continue
             }
@@ -317,21 +268,19 @@ impl EventLoop {
     fn compose_frame(&self) -> Frame {
         let (pager, default_left, mode_str, note_str) = match self.base_view() {
             BaseView::Output => {
-                let left = self.output_status.clone().unwrap_or_default();
-                let mode = self.spec.lock().unwrap().status_mode_text();
-                let note = untracked_status_note(self.output.untracked().len()).unwrap_or_default();
-                (&self.renderer, left, mode, note)
+                let left = self.output.status.clone().unwrap_or_default();
+                let mode = self.capture.status_mode_text();
+                let note =
+                    untracked_status_note(self.output.diff.untracked().len()).unwrap_or_default();
+                (&self.output.renderer, left, mode, note)
             }
             BaseView::Files => {
-                let left = String::from(self.file_list_hint());
-                let mode = self.spec.lock().unwrap().status_mode_text();
+                let left = String::from(self.files.hint(&self.output.diff));
+                let mode = self.capture.status_mode_text();
                 (&self.help_renderer, left, mode, String::new())
             }
             BaseView::Smartlog => {
-                let left = match &self.smartlog {
-                    Some(view) => smartlog_enter_hint(view, self.smartlog_sel.as_ref(), self.tool),
-                    None => String::new(),
-                };
+                let left = self.smartlog.enter_hint(self.capture.tool);
                 (
                     &self.help_renderer,
                     left,
@@ -392,35 +341,22 @@ impl EventLoop {
             width: Width(u32::from(cols)),
             height: Height(u32::from(rows)),
         };
-        self.renderer.update_size(self.size);
+        self.output.renderer.update_size(self.size);
         self.help_renderer.update_size(self.size);
         self.frames.invalidate();
     }
 
     fn on_command_output(&mut self, output: DiffOutput) {
-        let anchor = self.search.anchor(self.renderer.lines());
-        let mark_anchors: Vec<(char, ScrollAnchor)> = self
-            .marks
-            .rows
-            .iter()
-            .map(|(&name, &pos)| (name, self.renderer.anchor_at(pos)))
-            .collect();
-        self.retain_file_list_selection(&output);
-        self.output = output.clone();
-        self.renderer.set_diff(output);
-        for (name, mark_anchor) in mark_anchors {
-            self.marks
-                .rows
-                .insert(name, self.renderer.pos_for_anchor(&mark_anchor));
-        }
-        self.search.reattach(self.renderer.lines(), anchor);
-        self.search.apply_highlight(&mut self.renderer);
-        self.output_status = status_after_output(
-            self.output_status.as_deref(),
-            self.search.match_label(self.renderer.lines()),
-        );
+        self.files.retain_selection(&self.output.diff, &output);
+        self.output.apply_output(output);
         if matches!(self.base_view(), BaseView::Files) {
-            self.sync_file_list(false);
+            self.files.sync(
+                &self.output.diff,
+                self.capture.shows_preamble(),
+                &mut self.help_renderer,
+                self.size.width,
+                false,
+            );
         }
     }
 
@@ -430,11 +366,11 @@ impl EventLoop {
         match start {
             StartView::Diff => Ok(()),
             StartView::Stat => {
-                self.open_file_list();
+                open_file_list(self);
                 Ok(())
             }
             StartView::Tree => {
-                self.open_smartlog().await;
+                open_smartlog(self).await;
                 if matches!(self.mode, Mode::Smartlog) {
                     return Ok(());
                 }
@@ -455,19 +391,19 @@ impl EventLoop {
         }
         match &self.mode {
             Mode::Prompt(_) => {
-                self.on_prompt_key(key);
+                on_prompt_key(self, key);
                 KeyResult::Continue
             }
-            Mode::Command { .. } => self.on_command_key(key).await,
-            Mode::Dash => self.on_dash_key(key),
+            Mode::Command { .. } => on_command_key(self, key).await,
+            Mode::Dash => on_dash_key(self, key),
             Mode::Mark(op) => {
                 let op = *op;
-                self.on_mark_key(key, op)
+                on_mark_key(self, key, op)
             }
-            Mode::Help { .. } => self.on_help_key(key),
-            Mode::Files => self.on_files_key(key).await,
-            Mode::Smartlog => self.on_smartlog_key(key).await,
-            Mode::Output => self.on_output_key(key).await,
+            Mode::Help { .. } => on_help_key(self, key),
+            Mode::Files => on_files_key(self, key).await,
+            Mode::Smartlog => on_smartlog_key(self, key).await,
+            Mode::Output => on_output_key(self, key).await,
         }
     }
 
@@ -489,14 +425,12 @@ impl EventLoop {
 
     pub(crate) fn change_context(&mut self, action: KeyAction) -> KeyResult {
         let increase = matches!(action, KeyAction::ContextMore);
-        let current = self.context.load(Ordering::SeqCst);
-        let next = step_context(current, increase);
-        self.context.store(next, Ordering::SeqCst);
-        self.output_status = Some(format!("context {next}"));
-        if next == current {
-            KeyResult::Continue
-        } else {
+        let (next, changed) = self.capture.step_context(increase);
+        self.output.status = Some(format!("context {next}"));
+        if changed {
             KeyResult::Refresh
+        } else {
+            KeyResult::Continue
         }
     }
 }
@@ -514,9 +448,7 @@ fn untracked_status_note(count: usize) -> Option<String> {
 mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicU32;
-    use std::sync::atomic::AtomicU64;
     use std::sync::atomic::Ordering;
 
     use crossterm::event::KeyCode;
@@ -528,6 +460,7 @@ mod tests {
 
     use crate::capture::spec::CaptureSpec;
     use crate::diff::parse::parse_diff;
+    use crate::event_loop::capture::CaptureState;
     use crate::event_loop::event::AppEvent;
     use crate::event_loop::event_loop::EventLoop;
     use crate::event_loop::event_loop::EventResult;
@@ -535,13 +468,14 @@ mod tests {
     use crate::event_loop::mode::HelpBack;
     use crate::event_loop::mode::KeyResult;
     use crate::event_loop::mode::Mode;
+    use crate::event_loop::smartlog::SmartlogState;
     use crate::repo::repo::DiffTool;
+    use crate::repo::sl::smartlog_actor::SmartlogPollControl;
     use crate::search::history::store::History;
     use crate::terminal::bg::TerminalBg;
     use crate::terminal::height::Height;
     use crate::terminal::size::Size;
     use crate::terminal::width::Width;
-    use crate::util::notify_pair::NotifyTx;
 
     struct Harness {
         el: EventLoop,
@@ -556,26 +490,22 @@ mod tests {
                 tool: DiffTool::Sl,
                 rev: None,
             }));
-            let smartlog_live = Arc::new(AtomicBool::new(false));
-            let smartlog_epoch = Arc::new(AtomicU64::new(0));
-            let (smartlog_wake_tx, _smartlog_wake_rx) = NotifyTx::pair();
+            let (poll, _wake_rx) = SmartlogPollControl::pair();
             let (pr_status_tx, _pr_status_rx) = mpsc::unbounded_channel();
             let size = Size {
                 width: Width(80),
                 height: Height(12),
             };
+            let capture =
+                CaptureState::new(Arc::clone(&spec), Arc::clone(&context), Some(DiffTool::Sl));
+            let smartlog = SmartlogState::new(poll, pr_status_tx);
             let mut el = EventLoop::new(
                 TerminalBg::Dark,
                 History::in_memory(),
                 size,
-                Arc::clone(&context),
-                Arc::clone(&spec),
-                Some(DiffTool::Sl),
+                capture,
                 StartView::Diff,
-                smartlog_live,
-                smartlog_epoch,
-                smartlog_wake_tx,
-                pr_status_tx,
+                smartlog,
             );
             el.on_command_output(parse_diff(diff_bytes));
             Harness { el, context, spec }
@@ -631,14 +561,14 @@ mod tests {
         let res = h.press(KeyCode::Char('s')).await;
         assert_eq!(true, matches!(res, KeyResult::Continue));
         assert_eq!(true, matches!(h.el.mode, Mode::Files));
-        assert_eq!(0, h.el.file_list_index);
+        assert_eq!(0, h.el.files.index);
 
         h.press(KeyCode::Char('j')).await;
-        assert_eq!(1, h.el.file_list_index);
+        assert_eq!(1, h.el.files.index);
 
         h.press(KeyCode::Enter).await;
         assert_eq!(true, matches!(h.el.mode, Mode::Output));
-        assert_eq!(Some(1), h.el.renderer.current_file_index());
+        assert_eq!(Some(1), h.el.output.renderer.current_file_index());
 
         // Help from Output returns to Output on q (without quitting).
         h.press(KeyCode::Char('h')).await;
@@ -682,8 +612,11 @@ mod tests {
         h.press(KeyCode::Enter).await;
 
         assert_eq!(true, matches!(h.el.mode, Mode::Output));
-        assert_eq!(Some("[1/1]"), h.el.output_status.as_deref());
-        assert_eq!(&[String::from("bbb.txt-line3")], h.el.history.entries());
+        assert_eq!(Some("[1/1]"), h.el.output.status.as_deref());
+        assert_eq!(
+            &[String::from("bbb.txt-line3")],
+            h.el.output.history.entries()
+        );
 
         // `-i` toggles ignore-case and shows case status; Esc dismisses back to match label.
         h.press(KeyCode::Char('-')).await;
@@ -692,13 +625,14 @@ mod tests {
         assert_eq!(true, matches!(h.el.mode, Mode::Output));
         assert_eq!(
             true,
-            h.el.output_status
+            h.el.output
+                .status
                 .as_deref()
                 .is_some_and(|s| s.contains("case"))
         );
 
         h.press(KeyCode::Esc).await;
-        assert_eq!(Some("[1/1]"), h.el.output_status.as_deref());
+        assert_eq!(Some("[1/1]"), h.el.output.status.as_deref());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -706,10 +640,11 @@ mod tests {
         let mut h = Harness::new(&two_file_diff());
 
         // Jump to second file and step into its body, then set mark 'a'.
-        h.el.renderer.scroll_to_file(1);
+        h.el.output.renderer.scroll_to_file(1);
         h.press(KeyCode::Char('j')).await;
         h.press(KeyCode::Char('j')).await;
-        let expected_line = h.el.renderer.lines()[h.el.renderer.top_pos().line].plain_text();
+        let expected_line =
+            h.el.output.renderer.lines()[h.el.output.renderer.top_pos().line].plain_text();
         assert_eq!(" bbb.txt-line1", expected_line);
 
         h.press(KeyCode::Char('m')).await;
@@ -724,7 +659,8 @@ mod tests {
         // `'a` jumps back to the anchored line in bbb.txt.
         h.press(KeyCode::Char('\'')).await;
         h.press(KeyCode::Char('a')).await;
-        let actual_line = h.el.renderer.lines()[h.el.renderer.top_pos().line].plain_text();
+        let actual_line =
+            h.el.output.renderer.lines()[h.el.output.renderer.top_pos().line].plain_text();
         assert_eq!(expected_line, actual_line);
     }
 
@@ -781,12 +717,12 @@ mod tests {
         let res = h.press(KeyCode::Char('U')).await;
         assert_eq!(true, matches!(res, KeyResult::Refresh));
         assert_eq!(4, h.context.load(Ordering::SeqCst));
-        assert_eq!(Some("context 4"), h.el.output_status.as_deref());
+        assert_eq!(Some("context 4"), h.el.output.status.as_deref());
 
         let res = h.press(KeyCode::Char('u')).await;
         assert_eq!(true, matches!(res, KeyResult::Refresh));
         assert_eq!(3, h.context.load(Ordering::SeqCst));
-        assert_eq!(Some("context 3"), h.el.output_status.as_deref());
+        assert_eq!(Some("context 3"), h.el.output.status.as_deref());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -831,7 +767,7 @@ mod tests {
             h.el.handle_event(AppEvent::Output(parse_diff(&single_file_diff("bbb.txt"))))
                 .await;
         assert_eq!(true, matches!(res, EventResult::Continue));
-        assert_eq!(1, h.el.output.files().len());
+        assert_eq!(1, h.el.output.diff.files().len());
 
         let quit_key = KeyEvent {
             code: KeyCode::Char('q'),

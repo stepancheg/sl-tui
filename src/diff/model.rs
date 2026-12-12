@@ -65,6 +65,15 @@ impl DiffOutput {
         }
     }
 
+    /// A message that is not a diff (capture error, etc.).
+    pub(crate) fn message(text: &str) -> DiffOutput {
+        let mut segments = Vec::new();
+        for line in text.lines() {
+            segments.push(Segment::Text(line.to_owned()));
+        }
+        DiffOutput::from_segments(segments)
+    }
+
     pub(crate) fn segments(&self) -> &[Segment] {
         &self.segments
     }
