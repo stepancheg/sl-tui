@@ -10,8 +10,8 @@ use tokio::time::Interval;
 use tokio::time::MissedTickBehavior;
 
 use crate::diff::model::DiffOutput;
-use crate::repo::pr_status::PR_STATUS_REFRESH;
-use crate::repo::pr_status_actor::PrStatusBatch;
+use crate::repo::pr_status::actor::PR_STATUS_REFRESH;
+use crate::repo::pr_status::actor::PrStatusBatch;
 use crate::repo::sl::smartlog_actor::SmartlogPollMsg;
 use crate::terminal::key_reader::KeyReader;
 

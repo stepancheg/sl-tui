@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 use std::time::Instant;
 
 use tokio::sync::mpsc;
@@ -8,9 +9,12 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::repo::forge::Forge;
-use crate::repo::pr_status::PR_STATUS_REFRESH;
-use crate::repo::pr_status::PrStatus;
-use crate::repo::pr_status::fetch_pr_statuses;
+use crate::repo::pr_status::github::fetch_github_statuses;
+use crate::repo::pr_status::origin::fetch_origin_statuses;
+use crate::repo::pr_status::status::PrStatus;
+
+/// How long a fetched status is reused before the tree asks again.
+pub(crate) const PR_STATUS_REFRESH: Duration = Duration::from_secs(20);
 
 /// Ask the status worker to load review/CI state for these PRs.
 pub(crate) struct PrStatusJob {
@@ -87,5 +91,17 @@ async fn pr_status_loop(
         if results.send(batch).await.is_err() {
             return;
         }
+    }
+}
+
+/// Fetch review and CI status for `numbers`. Missing or failed
+/// lookups are omitted so the tree can keep a bare `#N`.
+async fn fetch_pr_statuses(forge: &Forge, numbers: &[u64]) -> HashMap<u64, PrStatus> {
+    if numbers.is_empty() {
+        return HashMap::new();
+    }
+    match forge {
+        Forge::GitHub { owner, repo } => fetch_github_statuses(owner, repo, numbers).await,
+        Forge::Origin { org, name } => fetch_origin_statuses(org, name, numbers).await,
     }
 }

@@ -31,7 +31,7 @@ use crate::cli::capture_spec;
 use crate::cli::initial_context;
 use crate::cli::start_view;
 use crate::event_loop::event_loop::EventLoop;
-use crate::repo::pr_status_actor::PrStatusActor;
+use crate::repo::pr_status::actor::PrStatusActor;
 use crate::repo::repo::MAX_CONTEXT;
 use crate::repo::repo::diff_tool;
 use crate::repo::sl::smartlog_actor::SmartlogActor;

@@ -3,7 +3,6 @@ pub(crate) mod forge;
 mod git;
 pub(crate) mod pr_diff;
 pub(crate) mod pr_status;
-pub(crate) mod pr_status_actor;
 pub(crate) mod repo;
 pub(crate) mod sl;
 

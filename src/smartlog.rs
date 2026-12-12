@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use unicode_width::UnicodeWidthStr;
 
 use crate::repo::digest::CommitDigest;
-use crate::repo::pr_status::PrCheck;
-use crate::repo::pr_status::PrReview;
-use crate::repo::pr_status::PrStatus;
+use crate::repo::pr_status::status::PrCheck;
+use crate::repo::pr_status::status::PrReview;
+use crate::repo::pr_status::status::PrStatus;
 use crate::repo::sl::smartlog::SmartlogCommit;
 use crate::repo::sl::smartlog::SmartlogRow;
 use crate::repo::sl::smartlog::SmartlogRowKind;
@@ -398,9 +398,9 @@ mod tests {
 
     use crate::repo::digest::CommitDigest;
     use crate::repo::forge::Forge;
-    use crate::repo::pr_status::PrCheck;
-    use crate::repo::pr_status::PrReview;
-    use crate::repo::pr_status::PrStatus;
+    use crate::repo::pr_status::status::PrCheck;
+    use crate::repo::pr_status::status::PrReview;
+    use crate::repo::pr_status::status::PrStatus;
     use crate::repo::sl::smartlog::SmartlogCommit;
     use crate::repo::sl::smartlog::SmartlogRow;
     use crate::repo::sl::smartlog::SmartlogRowKind;
