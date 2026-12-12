@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::process::Command;
 use std::process::Stdio;
 use std::time::Duration;
 
 use serde::Deserialize;
+use tokio::process::Command;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::repo::forge::Forge;
 
@@ -237,12 +238,12 @@ async fn fetch_origin_statuses(org: &str, name: &str, numbers: &[u64]) -> HashMa
             let org = org.to_owned();
             let name = name.to_owned();
             let number = *number;
-            handles.push(tokio::spawn(async move {
+            handles.push(AbortOnDropHandle::new(tokio::spawn(async move {
                 let argv = origin_status_argv(&org, &name, number);
                 let bytes = run_command(argv).await?;
                 let status = parse_origin_status_response(&bytes)?;
                 Some((number, status))
-            }));
+            })));
         }
         for handle in handles {
             match handle.await {
@@ -349,23 +350,20 @@ fn origin_check_rollup(ci: &OriginCiState) -> Option<PrCheck> {
 }
 
 async fn run_command(argv: Vec<String>) -> Option<Vec<u8>> {
-    let out = tokio::task::spawn_blocking(move || {
-        let (program, args) = argv.split_first()?;
-        let output = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .env_remove("FORCE_COLOR")
-            .env("NO_COLOR", "1")
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        Some(output.stdout)
-    })
-    .await
-    .ok()?;
-    out
+    let (program, args) = argv.split_first()?;
+    let output = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .env_remove("FORCE_COLOR")
+        .env("NO_COLOR", "1")
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(output.stdout)
 }
 
 #[cfg(test)]

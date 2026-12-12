@@ -85,9 +85,8 @@ async fn smartlog_poll_loop(
             continue;
         }
         let seen = epoch.load(Ordering::SeqCst);
-        let view = match tokio::task::spawn_blocking(fetch_smartlog).await {
-            Ok(Ok(view)) => view,
-            Ok(Err(_)) => continue,
+        let view = match fetch_smartlog().await {
+            Ok(view) => view,
             Err(_) => continue,
         };
         if !live.load(Ordering::SeqCst) {

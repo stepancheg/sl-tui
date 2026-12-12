@@ -329,7 +329,7 @@ impl EventLoop {
         pr_status_tick.tick().await;
         let mut out = io::stdout();
         self.on_command_output(first_lines, &mut out)?;
-        self.open_start_view(&mut out)?;
+        self.open_start_view(&mut out).await?;
         loop {
             tokio::select! {
                 msg = output_rx.recv() => {
@@ -365,7 +365,7 @@ impl EventLoop {
                     };
                     match event? {
                         Event::Key(key) if key.kind == KeyEventKind::Press => {
-                            match self.on_key(key, &mut out)? {
+                            match self.on_key(key, &mut out).await? {
                                 KeyResult::Continue => {}
                                 KeyResult::Quit => {
                                     // `capture_task` and the key reader abort on drop.
@@ -388,7 +388,8 @@ impl EventLoop {
                                     self.frames.invalidate();
                                     refresh_tx.notify_one();
                                     if matches!(self.mode, Mode::Smartlog) {
-                                        self.refresh_smartlog_after_command(succeeded, &mut out)?;
+                                        self.refresh_smartlog_after_command(succeeded, &mut out)
+                                            .await?;
                                     } else {
                                         self.draw(&mut out)?;
                                     }
@@ -560,7 +561,7 @@ impl EventLoop {
         Ok(())
     }
 
-    fn open_start_view(&mut self, out: &mut io::Stdout) -> anyhow::Result<()> {
+    async fn open_start_view(&mut self, out: &mut io::Stdout) -> anyhow::Result<()> {
         let start = self.start_view;
         self.start_view = StartView::Diff;
         match start {
@@ -570,7 +571,7 @@ impl EventLoop {
                 Ok(())
             }
             StartView::Tree => {
-                self.open_smartlog(out)?;
+                self.open_smartlog(out).await?;
                 if matches!(self.mode, Mode::Smartlog) {
                     return Ok(());
                 }
@@ -582,7 +583,7 @@ impl EventLoop {
         }
     }
 
-    fn on_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+    async fn on_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
         let cleared_error = if key.kind == KeyEventKind::Press && self.status_error.is_some() {
             mem::take(&mut self.status_error);
             if key.code == KeyCode::Esc {
@@ -598,17 +599,17 @@ impl EventLoop {
                 self.on_prompt_key(key, out)?;
                 Ok(KeyResult::Continue)
             }
-            Mode::Command { .. } => self.on_command_key(key, out),
+            Mode::Command { .. } => self.on_command_key(key, out).await,
             Mode::Dash => self.on_dash_key(key, out),
             Mode::Mark(op) => {
                 let op = *op;
                 self.on_mark_key(key, op, out)
             }
             Mode::Help { .. } => self.on_help_key(key, out),
-            Mode::Files => self.on_files_key(key, out),
+            Mode::Files => self.on_files_key(key, out).await,
             Mode::DiffSelect => self.on_diff_select_key(key, out),
-            Mode::Smartlog => self.on_smartlog_key(key, out),
-            Mode::Output => self.on_output_key(key, out),
+            Mode::Smartlog => self.on_smartlog_key(key, out).await,
+            Mode::Output => self.on_output_key(key, out).await,
         }?;
         if cleared_error && matches!(result, KeyResult::Continue) {
             self.draw(out)?;
@@ -704,7 +705,11 @@ impl EventLoop {
         Ok(KeyResult::Continue)
     }
 
-    fn on_command_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+    async fn on_command_key(
+        &mut self,
+        key: KeyEvent,
+        out: &mut io::Stdout,
+    ) -> anyhow::Result<KeyResult> {
         let (mut widget, back) = match mem::replace(&mut self.mode, Mode::Output) {
             Mode::Command { widget, back } => (widget, back),
             other => {
@@ -759,7 +764,7 @@ impl EventLoop {
                             self.close_command(back, out)
                         } else {
                             self.mode = back.into_mode();
-                            self.open_smartlog(out)
+                            self.open_smartlog(out).await
                         }
                     }
                     CommandParse::Error(msg) => {
@@ -910,12 +915,12 @@ impl EventLoop {
         }))
     }
 
-    fn refresh_smartlog_after_command(
+    async fn refresh_smartlog_after_command(
         &mut self,
         select_current: bool,
         out: &mut io::Stdout,
     ) -> anyhow::Result<()> {
-        self.open_smartlog(out)?;
+        self.open_smartlog(out).await?;
         if select_current {
             if let Some(view) = &self.smartlog {
                 let index = current_commit_index(view).unwrap_or(0);
@@ -1236,7 +1241,11 @@ impl EventLoop {
         }
     }
 
-    fn on_files_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+    async fn on_files_key(
+        &mut self,
+        key: KeyEvent,
+        out: &mut io::Stdout,
+    ) -> anyhow::Result<KeyResult> {
         if key.kind != KeyEventKind::Press {
             return Ok(KeyResult::Continue);
         }
@@ -1278,7 +1287,7 @@ impl EventLoop {
                 self.draw(out)?;
                 Ok(KeyResult::Continue)
             }
-            KeyAction::Smartlog => self.open_smartlog(out),
+            KeyAction::Smartlog => self.open_smartlog(out).await,
             KeyAction::ScrollDown
             | KeyAction::ScrollUp
             | KeyAction::ScrollTop
@@ -1608,7 +1617,7 @@ impl EventLoop {
         Ok(())
     }
 
-    fn open_smartlog(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+    async fn open_smartlog(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
         let from_files = match self.mode {
             Mode::Files => true,
             Mode::Smartlog => self.smartlog_from_files,
@@ -1619,7 +1628,7 @@ impl EventLoop {
             self.draw(out)?;
             return Ok(KeyResult::Continue);
         }
-        match fetch_smartlog() {
+        match fetch_smartlog().await {
             Ok(view) => {
                 self.smartlog_from_files = from_files;
                 self.smartlog_sel = self.smartlog_open_selection(&view);
@@ -1800,7 +1809,7 @@ impl EventLoop {
         Ok(KeyResult::Refresh)
     }
 
-    fn on_smartlog_key(
+    async fn on_smartlog_key(
         &mut self,
         key: KeyEvent,
         out: &mut io::Stdout,
@@ -1838,7 +1847,7 @@ impl EventLoop {
             KeyAction::Command => self.begin_command(CommandBack::Smartlog, out),
             KeyAction::Refresh => {
                 // Re-query the tree.
-                self.open_smartlog(out)
+                self.open_smartlog(out).await
             }
             KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action, out),
             KeyAction::ScrollDown => {
@@ -2044,7 +2053,11 @@ impl EventLoop {
         }
     }
 
-    fn on_output_key(&mut self, key: KeyEvent, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+    async fn on_output_key(
+        &mut self,
+        key: KeyEvent,
+        out: &mut io::Stdout,
+    ) -> anyhow::Result<KeyResult> {
         let Some(action) = key_action(&key) else {
             return Ok(KeyResult::Continue);
         };
@@ -2072,7 +2085,7 @@ impl EventLoop {
             KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action, out),
             KeyAction::FileList => self.open_file_list(out),
             KeyAction::DiffMode => self.open_diff_select(out),
-            KeyAction::Smartlog => self.open_smartlog(out),
+            KeyAction::Smartlog => self.open_smartlog(out).await,
             KeyAction::SearchForward | KeyAction::SearchBackward => {
                 let forward = matches!(action, KeyAction::SearchForward);
                 self.mode = Mode::Prompt(Prompt::search(forward));

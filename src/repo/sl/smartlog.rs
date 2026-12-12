@@ -1,5 +1,7 @@
-use std::process::Command;
+use std::process::Stdio;
 use std::str;
+
+use tokio::process::Command;
 
 use crate::repo::digest::CommitDigest;
 use crate::repo::forge::Forge;
@@ -77,21 +79,24 @@ fn sl_smartlog_command() -> Vec<String> {
 }
 
 /// Run [`sl_smartlog_command`] in the current directory.
-pub(crate) fn fetch_smartlog() -> anyhow::Result<SmartlogView> {
+pub(crate) async fn fetch_smartlog() -> anyhow::Result<SmartlogView> {
     let argv = sl_smartlog_command();
     let Some((program, args)) = argv.split_first() else {
         anyhow::bail!("empty smartlog command");
     };
     let output = Command::new(program)
         .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
         .env_remove("FORCE_COLOR")
-        .output()?;
+        .output()
+        .await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("sl smartlog failed: {stderr}");
     }
     let mut view = parse_smartlog_view(&output.stdout)?;
-    view.forge = detect_forge();
+    view.forge = detect_forge().await;
     Ok(view)
 }
 

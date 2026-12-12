@@ -1,4 +1,6 @@
-use std::process::Command;
+use std::process::Stdio;
+
+use tokio::process::Command;
 
 /// Host that owns pull requests for this checkout.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -21,9 +23,9 @@ impl Forge {
 }
 
 /// Pick Origin when a remote is `origin.cursor.com`, otherwise GitHub.
-pub(crate) fn detect_forge() -> Option<Forge> {
+pub(crate) async fn detect_forge() -> Option<Forge> {
     let mut github = None;
-    for url in remote_urls() {
+    for url in remote_urls().await {
         if let Some(forge) = forge_from_remote_url(&url) {
             match forge {
                 Forge::Origin { .. } => return Some(forge),
@@ -38,9 +40,15 @@ pub(crate) fn detect_forge() -> Option<Forge> {
     github
 }
 
-fn remote_urls() -> Vec<String> {
+async fn remote_urls() -> Vec<String> {
     let mut urls = Vec::new();
-    if let Ok(out) = Command::new("git").args(["remote", "-v"]).output() {
+    if let Ok(out) = Command::new("git")
+        .args(["remote", "-v"])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+    {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);
             for line in text.lines() {
