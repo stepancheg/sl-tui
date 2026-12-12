@@ -7,6 +7,8 @@
 - On commit, run `cargo +nightly fmt` when the change includes Rust
   code
 - Use `cargo check --all-targets` when checking compilation
+- Clippy is not used in this project; do not run `cargo clippy` or
+  refactor code to satisfy clippy lints
 
 # Rust code style
 
