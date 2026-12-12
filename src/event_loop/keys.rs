@@ -1,3 +1,5 @@
+use std::cmp;
+
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
@@ -71,7 +73,7 @@ pub(crate) fn apply_scroll_action(view: &mut Renderer, action: KeyAction) {
 }
 
 pub(crate) fn list_page_size(size: Size) -> usize {
-    let rows = size.height.0.saturating_sub(1).max(1);
+    let rows = cmp::max(size.height.0.saturating_sub(1), 1);
     usize::try_from(rows).unwrap_or(1)
 }
 

@@ -65,7 +65,7 @@ pub(crate) fn file_list_lines(
         .unwrap_or(0);
     let any_binary = files.iter().any(|file| file.binary);
     // "Bin" needs 3 columns; otherwise the decimal width of max_change.
-    let num_w = decimal_width(max_change).max(if any_binary { 3 } else { 1 });
+    let num_w = cmp::max(decimal_width(max_change), if any_binary { 3 } else { 1 });
     // "> " / "  " plus " | " plus the count plus a space before the bar.
     let cursor_w = 2usize;
     // The count column is `num_w` plus a space. Untracked rows put the
@@ -282,7 +282,7 @@ fn stat_graph(ins: u32, del: u32, max_change: u32, graph_w: usize) -> (usize, us
     let marks = if max_us <= graph_w {
         total_us
     } else {
-        ((total_us.saturating_mul(graph_w)) / max_us).max(1)
+        cmp::max((total_us.saturating_mul(graph_w)) / max_us, 1)
     };
     if del == 0 {
         return (marks, 0);

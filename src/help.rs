@@ -82,6 +82,7 @@ pub(crate) fn help_lines() -> Vec<Line> {
 
 #[cfg(test)]
 mod tests {
+    use std::cmp;
     use std::num::NonZeroU16;
 
     use crate::command::command_names;
@@ -174,14 +175,10 @@ mod tests {
     #[test]
     fn test_help_draws_key_list() {
         let lines = help_lines();
-        let cols = u16::try_from(
-            lines
-                .iter()
-                .map(|line| line.width().0)
-                .max()
-                .unwrap_or(80)
-                .max(80),
-        )
+        let cols = u16::try_from(cmp::max(
+            lines.iter().map(|line| line.width().0).max().unwrap_or(80),
+            80,
+        ))
         .unwrap();
         let rows = u16::try_from(lines.len() + 1).unwrap();
         let size = Size {
