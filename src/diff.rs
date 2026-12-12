@@ -1,3 +1,5 @@
+use std::cmp;
+
 use bstr::ByteSlice;
 
 use crate::terminal::esc::strip_esc;
@@ -478,15 +480,15 @@ pub(crate) fn file_list_lines(
         )
         .max()
         .unwrap_or(0);
-    // Fit the longest path when possible and give the bar the rest.
-    // Otherwise keep a short bar and truncate paths.
-    let (name_w, graph_w) = if max_name <= remain {
+    // Reserve up to MIN_STAT_GRAPH_WIDTH columns for the bar (capped by
+    // max_change and remain / 3) so long paths get the rest; when paths
+    // fit with room to spare, let the bar expand into the leftover space.
+    let max_bar = usize::try_from(max_change).unwrap_or(usize::MAX);
+    let min_graph = cmp::min(cmp::min(max_bar, MIN_STAT_GRAPH_WIDTH), remain / 3);
+    let (name_w, graph_w) = if max_name.saturating_add(min_graph) <= remain {
         (max_name, remain - max_name)
-    } else if remain == 0 {
-        (0, 0)
     } else {
-        let graph_w = (remain / 3).max(1).min(remain.saturating_sub(1));
-        (remain - graph_w, graph_w)
+        (remain - min_graph, min_graph)
     };
 
     for (i, file) in files.iter().enumerate() {
@@ -543,6 +545,7 @@ pub(crate) fn file_list_lines(
     lines
 }
 
+const MIN_STAT_GRAPH_WIDTH: usize = 10;
 const UNTRACKED_TAG: &str = "untracked";
 const UNTRACKED_TAG_WIDTH: usize = 9;
 
@@ -1302,12 +1305,16 @@ fn expand_tabs(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::diff::CommitPreamble;
     use crate::diff::FileDiff;
     use crate::diff::Hunk;
     use crate::diff::HunkLine;
     use crate::diff::HunkLineKind;
     use crate::diff::file_header_index;
+    use crate::diff::file_list_lines;
     use crate::diff::parse_diff;
+    use crate::terminal::width::Width;
+    use crate::terminal_bg::TerminalBg;
 
     fn files_of(input: &[u8]) -> Vec<FileDiff> {
         parse_diff(input).files().into_iter().cloned().collect()
@@ -1959,6 +1966,105 @@ diff --git a/foo b/foo
         );
         assert_eq!(1, empty.len());
         assert_eq!("(no files)", empty[0].plain_text());
+    }
+
+    fn synthetic_insert_file(path: &str, inserts: u32) -> FileDiff {
+        let mut lines = Vec::new();
+        for _ in 0..inserts {
+            lines.push(line(HunkLineKind::Insert, "x"));
+        }
+        FileDiff {
+            old: Some(path.to_owned()),
+            new: Some(path.to_owned()),
+            binary: false,
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_len: 0,
+                new_start: 1,
+                new_len: inserts,
+                section: String::new(),
+                lines,
+            }],
+        }
+    }
+
+    #[test]
+    fn test_file_list_stat_caps_reserved_bar_for_long_paths() {
+        let path = "a/".repeat(42) + "file.rs"; // 91 cols
+        let file = synthetic_insert_file(&path, 64);
+        let lines = file_list_lines(
+            &[&file],
+            &[],
+            0,
+            TerminalBg::Dark,
+            Width(95),
+            &CommitPreamble::empty(),
+        );
+        let text = lines[0].plain_text();
+        let pipe = text.find(" | ").unwrap();
+        // fixed = 2 (cursor) + 3 (" | ") + 3 ("64 ") = 8, remain = 87.
+        // Bar reserves 10 cols, leaving 77 cols for the path.
+        assert_eq!(77, pipe - 2);
+        assert_eq!(" | 64 ++++++++++", &text[pipe..]);
+        assert_eq!(95, text.len());
+    }
+
+    #[test]
+    fn test_file_list_stat_small_change_reserves_only_max_change() {
+        let path = "a/".repeat(39) + "file.rs"; // 85 cols
+        let file = synthetic_insert_file(&path, 3);
+        let lines = file_list_lines(
+            &[&file],
+            &[],
+            0,
+            TerminalBg::Dark,
+            Width(95),
+            &CommitPreamble::empty(),
+        );
+        let text = lines[0].plain_text();
+        let pipe = text.find(" | ").unwrap();
+        // fixed = 2 + 3 + 2 ("3 ") = 7, remain = 88.
+        // min_graph = 3, and 85 + 3 <= 88, so the full path fits untruncated.
+        assert_eq!(path, &text[2..pipe]);
+        assert_eq!(" | 3 +++", &text[pipe..]);
+    }
+
+    #[test]
+    fn test_file_list_stat_short_path_expands_bar() {
+        let file = synthetic_insert_file("a.rs", 30);
+        let lines = file_list_lines(
+            &[&file],
+            &[],
+            0,
+            TerminalBg::Dark,
+            Width(60),
+            &CommitPreamble::empty(),
+        );
+        let text = lines[0].plain_text();
+        let pipe = text.find(" | ").unwrap();
+        assert_eq!("a.rs", &text[2..pipe]);
+        let bar = "+".repeat(30);
+        assert_eq!(true, text[pipe..].starts_with(&format!(" | 30 {bar}")));
+    }
+
+    #[test]
+    fn test_file_list_stat_narrow_width_does_not_overflow() {
+        let path = "very/long/nested/directory/path/file.rs";
+        let file = synthetic_insert_file(path, 50);
+        for cols in 0u32..=25 {
+            let lines = file_list_lines(
+                &[&file],
+                &[],
+                0,
+                TerminalBg::Dark,
+                Width(cols),
+                &CommitPreamble::empty(),
+            );
+            assert_eq!(1, lines.len());
+            if cols >= 8 {
+                assert_eq!(true, lines[0].width().0 <= cols);
+            }
+        }
     }
 
     fn owned_lines(lines: &[&str]) -> Vec<String> {
