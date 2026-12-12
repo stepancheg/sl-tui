@@ -1,4 +1,3 @@
-use std::cmp;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -93,13 +92,50 @@ pub(crate) fn parse_untracked_paths(bytes: &[u8]) -> Vec<String> {
     paths
 }
 
+const CONTEXT_STEPS: &[u32] = &[
+    0,
+    1,
+    2,
+    3,
+    4,
+    6,
+    8,
+    10,
+    12,
+    16,
+    20,
+    24,
+    32,
+    40,
+    50,
+    64,
+    80,
+    100,
+    150,
+    200,
+    300,
+    500,
+    1_000,
+    2_000,
+    5_000,
+    MAX_CONTEXT,
+];
+
 /// Next context size after `u` (decrease) or `U` (increase).
-/// Stays put at 0 and at [`MAX_CONTEXT`].
+/// Steps along a rounded geometric ladder and stays put at 0 and [`MAX_CONTEXT`].
 pub(crate) fn step_context(context: u32, increase: bool) -> u32 {
     if increase {
-        cmp::min(context.saturating_add(1), MAX_CONTEXT)
+        CONTEXT_STEPS
+            .iter()
+            .copied()
+            .find(|&step| step > context)
+            .unwrap_or(MAX_CONTEXT)
     } else {
-        context.saturating_sub(1)
+        CONTEXT_STEPS
+            .iter()
+            .copied()
+            .rfind(|&step| step < context)
+            .unwrap_or(0)
     }
 }
 
@@ -184,10 +220,38 @@ mod tests {
         assert_eq!(1, crate::repo::repo::step_context(0, true));
         assert_eq!(2, crate::repo::repo::step_context(3, false));
         assert_eq!(4, crate::repo::repo::step_context(3, true));
+        assert_eq!(6, crate::repo::repo::step_context(4, true));
+        assert_eq!(8, crate::repo::repo::step_context(6, true));
+        assert_eq!(10, crate::repo::repo::step_context(8, true));
+        assert_eq!(12, crate::repo::repo::step_context(10, true));
+        assert_eq!(16, crate::repo::repo::step_context(12, true));
+        assert_eq!(20, crate::repo::repo::step_context(16, true));
+        assert_eq!(24, crate::repo::repo::step_context(20, true));
+        // Off-ladder values snap to the nearest neighbor in the requested direction.
+        assert_eq!(6, crate::repo::repo::step_context(7, false));
+        assert_eq!(8, crate::repo::repo::step_context(7, true));
+        assert_eq!(12, crate::repo::repo::step_context(15, false));
+        assert_eq!(16, crate::repo::repo::step_context(15, true));
         assert_eq!(
             crate::repo::repo::MAX_CONTEXT,
             crate::repo::repo::step_context(crate::repo::repo::MAX_CONTEXT, true)
         );
+        assert_eq!(
+            5_000,
+            crate::repo::repo::step_context(crate::repo::repo::MAX_CONTEXT, false)
+        );
+        // Stepping up then down is an exact round-trip along the full ladder.
+        let mut cur = 0;
+        let mut visited = vec![cur];
+        while cur < crate::repo::repo::MAX_CONTEXT {
+            cur = crate::repo::repo::step_context(cur, true);
+            visited.push(cur);
+        }
+        assert_eq!(crate::repo::repo::CONTEXT_STEPS, visited.as_slice());
+        for &expected in visited.iter().rev().skip(1) {
+            cur = crate::repo::repo::step_context(cur, false);
+            assert_eq!(expected, cur);
+        }
     }
 
     #[test]
