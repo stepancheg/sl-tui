@@ -24,64 +24,28 @@ pub(crate) fn line_byte_len(line: &Line) -> usize {
     n
 }
 
-pub(crate) fn wrapped_row_of_pos_at(
-    lines: &[Line],
-    width: Width,
-    row_counts: &[WrappedRow],
-    pos: LinePos,
-) -> WrappedRow {
+pub(crate) fn wrapped_row_of_pos(lines: &LinesWithWrappedRowCount, pos: LinePos) -> WrappedRow {
     if lines.is_empty() {
         return WrappedRow(0);
     }
     let line_idx = cmp::min(pos.line, lines.len() - 1);
-    let base = visual_row_of_line(row_counts, line_idx);
-    let offset = visual_row_offset_for_byte(&lines[line_idx], width, pos.offset);
+    let base = lines.visual_row_of_line(line_idx);
+    let offset = visual_row_offset_for_byte(&lines.lines()[line_idx], lines.width(), pos.offset);
     base.saturating_add(offset)
 }
 
-pub(crate) fn pos_of_wrapped_row_at(
-    lines: &[Line],
-    width: Width,
-    row_counts: &[WrappedRow],
-    total: usize,
-    row: WrappedRow,
-) -> LinePos {
-    if lines.is_empty() {
-        return LinePos::default();
-    }
-    if total == 0 {
+pub(crate) fn pos_of_wrapped_row(lines: &LinesWithWrappedRowCount, row: WrappedRow) -> LinePos {
+    let total = lines.total();
+    if lines.is_empty() || total == 0 {
         return LinePos::default();
     }
     let last = WrappedRow::try_from(total - 1).unwrap_or(WrappedRow::MAX);
     let row = cmp::min(row, last);
-    let line = line_at_visual_row(row_counts, row);
-    let base = visual_row_of_line(row_counts, line);
+    let line = lines.line_at_visual_row(row);
+    let base = lines.visual_row_of_line(line);
     let within = row.saturating_sub(base);
-    let offset = byte_offset_at_wrap_row(&lines[line], width, within);
+    let offset = byte_offset_at_wrap_row(&lines.lines()[line], lines.width(), within);
     LinePos { line, offset }
-}
-
-pub(crate) fn visual_row_of_line(row_counts: &[WrappedRow], line_idx: usize) -> WrappedRow {
-    let mut acc = WrappedRow(0);
-    let end = cmp::min(line_idx, row_counts.len());
-    for &n in &row_counts[..end] {
-        acc = acc.saturating_add(n);
-    }
-    acc
-}
-
-pub(crate) fn line_at_visual_row(row_counts: &[WrappedRow], visual_row: WrappedRow) -> usize {
-    let mut acc = WrappedRow(0);
-    for (i, &n) in row_counts.iter().enumerate() {
-        // A blank line still occupies one visual row, so n is at least 1
-        // unless the terminal width is 0 (every count is then 0).
-        let n = cmp::max(n, WrappedRow(1));
-        if visual_row < acc.saturating_add(n) {
-            return i;
-        }
-        acc = acc.saturating_add(n);
-    }
-    row_counts.len().saturating_sub(1)
 }
 
 /// Byte offset of the first character placed on wrap-row `target` of `line`.
@@ -129,28 +93,27 @@ pub(crate) fn visual_rows_in_range(
 ) -> Vec<FrameRow> {
     let mut rows = Vec::new();
     let terminal_width = lines.width();
-    if terminal_width == 0 || start >= end {
+    if terminal_width == 0 || start >= end || start.as_usize() >= lines.total() {
         return rows;
     }
-    let mut acc = WrappedRow(0);
-    for (line_idx, line) in lines.lines().iter().enumerate() {
-        let n = lines.row_counts()[line_idx];
-        if n == WrappedRow(0) {
-            continue;
-        }
-        let line_end = acc.saturating_add(n);
-        if line_end <= start {
-            acc = line_end;
-            continue;
-        }
+    let first_line = lines.line_at_visual_row(start);
+    for line_idx in first_line..lines.len() {
+        let acc = lines.visual_row_of_line(line_idx);
         if acc >= end {
             break;
         }
+        let line_end = lines.visual_row_of_line(line_idx + 1);
         // Rows of this line before `start`, and how many of its rows
         // fall in `start..end`.
         let skip = start.saturating_sub(acc);
         let keep = cmp::min(line_end, end).saturating_sub(cmp::max(acc, start));
-        let built = line_visual_rows(line, terminal_width, highlight, line_idx, terminal_bg);
+        let built = line_visual_rows(
+            &lines.lines()[line_idx],
+            terminal_width,
+            highlight,
+            line_idx,
+            terminal_bg,
+        );
         for part in built
             .into_iter()
             .skip(skip.as_usize())
@@ -158,8 +121,7 @@ pub(crate) fn visual_rows_in_range(
         {
             rows.push(part);
         }
-        acc = line_end;
-        if acc >= end {
+        if line_end >= end {
             break;
         }
     }

@@ -18,13 +18,11 @@ use crate::render::layout::pin_row_budget;
 use crate::render::layout::viewport_ruler;
 use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
 use crate::render::wrap::Highlight;
-use crate::render::wrap::line_at_visual_row;
 use crate::render::wrap::line_byte_len;
-use crate::render::wrap::pos_of_wrapped_row_at;
-use crate::render::wrap::visual_row_of_line;
+use crate::render::wrap::pos_of_wrapped_row;
 use crate::render::wrap::visual_row_offset_for_byte;
 use crate::render::wrap::visual_rows_in_range;
-use crate::render::wrap::wrapped_row_of_pos_at;
+use crate::render::wrap::wrapped_row_of_pos;
 use crate::render::wrapped_row::WrappedRow;
 use crate::terminal::height::Height;
 use crate::terminal::line::Line;
@@ -406,7 +404,7 @@ impl Renderer {
             return;
         }
         let line_idx = cmp::min(line_idx, self.lines.len().saturating_sub(1));
-        self.set_top_row(visual_row_of_line(self.lines.row_counts(), line_idx));
+        self.set_top_row(self.lines.visual_row_of_line(line_idx));
     }
 
     /// Scroll the diff so file `index` (into the header list) is at the
@@ -418,7 +416,7 @@ impl Renderer {
         };
         let body = self.header_end_row(header);
         if body.as_usize() < self.lines.total() {
-            let line = line_at_visual_row(self.lines.row_counts(), body);
+            let line = self.lines.line_at_visual_row(body);
             if file_header_index(&self.file_headers, line) == Some(index)
                 && !self.row_is_in_header(body)
             {
@@ -452,10 +450,11 @@ impl Renderer {
         let max_line = self.lines.len() - 1;
         let first_line = cmp::min(first_line, max_line);
         let last_line = cmp::min(cmp::max(last_line, first_line), max_line);
-        let row_counts = self.lines.row_counts();
-        let first_row = visual_row_of_line(row_counts, first_line);
-        let last_count = cmp::max(row_counts[last_line], WrappedRow(1));
-        let last_row = visual_row_of_line(row_counts, last_line)
+        let first_row = self.lines.visual_row_of_line(first_line);
+        let last_count = cmp::max(self.lines.row_count(last_line), WrappedRow(1));
+        let last_row = self
+            .lines
+            .visual_row_of_line(last_line)
             .saturating_add(last_count.saturating_sub(WrappedRow(1)));
         let layout = self.view_layout();
         let top_row = layout.content_start;
@@ -475,7 +474,7 @@ impl Renderer {
     }
 
     pub(crate) fn scroll_to_match(&mut self, line_idx: usize, byte_start: usize) {
-        let base = visual_row_of_line(self.lines.row_counts(), line_idx);
+        let base = self.lines.visual_row_of_line(line_idx);
         let offset = match self.lines.get(line_idx) {
             Some(line) => visual_row_offset_for_byte(line, self.size.width, byte_start),
             None => WrappedRow(0),
@@ -507,13 +506,7 @@ impl Renderer {
 
     pub(crate) fn top_pos(&self) -> LinePos {
         let top = self.viewport_top_row();
-        pos_of_wrapped_row_at(
-            self.lines.lines(),
-            self.lines.width(),
-            self.lines.row_counts(),
-            self.lines.total(),
-            top,
-        )
+        pos_of_wrapped_row(&self.lines, top)
     }
 
     pub(crate) fn top_line_index(&self) -> usize {
@@ -535,10 +528,10 @@ impl Renderer {
         let start = cmp::min(layout.content_start.as_usize(), total);
         let end = cmp::min(start.saturating_add(layout.content_rows as usize), total);
         if end == 0 {
-            return line_at_visual_row(self.lines.row_counts(), layout.content_start);
+            return self.lines.line_at_visual_row(layout.content_start);
         }
         let last = WrappedRow::try_from(end - 1).unwrap_or(WrappedRow::MAX);
-        line_at_visual_row(self.lines.row_counts(), last)
+        self.lines.line_at_visual_row(last)
     }
 
     #[cfg_attr(not(test), expect(dead_code))]
@@ -584,13 +577,7 @@ impl Renderer {
 
     fn set_top_row(&mut self, row: WrappedRow) {
         let row = self.clamp_top_row(row);
-        self.pos = pos_of_wrapped_row_at(
-            self.lines.lines(),
-            self.lines.width(),
-            self.lines.row_counts(),
-            self.lines.total(),
-            row,
-        );
+        self.pos = pos_of_wrapped_row(&self.lines, row);
     }
 
     /// Content window and optional pinned file header for the current
@@ -602,12 +589,7 @@ impl Renderer {
     /// lines on screen) and draws this header in flow, so the two
     /// paths stack and the view shifts by one line.
     fn view_layout(&self) -> ViewLayout {
-        let raw = wrapped_row_of_pos_at(
-            self.lines.lines(),
-            self.lines.width(),
-            self.lines.row_counts(),
-            self.pos,
-        );
+        let raw = wrapped_row_of_pos(&self.lines, self.pos);
         let content_start = self.clamp_top_row(raw);
         let body = content_height(self.size.height);
         let pin_header = self.pin_header_for_content_start(content_start);
@@ -648,7 +630,7 @@ impl Renderer {
             // No body lines in this file.
             return WrappedRow(0);
         }
-        let line = line_at_visual_row(self.lines.row_counts(), body);
+        let line = self.lines.line_at_visual_row(body);
         if file_header_index(&self.file_headers, line) != Some(0) {
             return WrappedRow(0);
         }
@@ -731,7 +713,7 @@ impl Renderer {
         let Some(header) = self.file_header_at_row(row) else {
             return false;
         };
-        let line = line_at_visual_row(self.lines.row_counts(), row);
+        let line = self.lines.line_at_visual_row(row);
         let Some(0) = file_header_index(&self.file_headers, line) else {
             return false;
         };
@@ -742,7 +724,7 @@ impl Renderer {
         if self.row_is_in_header(body) {
             return false;
         }
-        let body_line = line_at_visual_row(self.lines.row_counts(), body);
+        let body_line = self.lines.line_at_visual_row(body);
         file_header_index(&self.file_headers, body_line) == Some(0)
     }
 
@@ -767,19 +749,14 @@ impl Renderer {
         if total == 0 || row.as_usize() >= total || self.file_headers.is_empty() {
             return false;
         }
-        let line = line_at_visual_row(self.lines.row_counts(), row);
+        let line = self.lines.line_at_visual_row(row);
         self.file_headers
             .iter()
             .any(|header| line >= header.start && line < header.end)
     }
 
     fn header_end_row(&self, header: FileHeaderSpan) -> WrappedRow {
-        let row_counts = self.lines.row_counts();
-        if header.end >= row_counts.len() {
-            WrappedRow::try_from(self.lines.total()).unwrap_or(WrappedRow::MAX)
-        } else {
-            visual_row_of_line(row_counts, header.end)
-        }
+        self.lines.visual_row_of_line(header.end)
     }
 
     /// Visual rows to pin for the file that contains `content_row`.
@@ -797,7 +774,7 @@ impl Renderer {
         if body <= 1 || self.lines.total() == 0 {
             return 0;
         }
-        let header_start_row = visual_row_of_line(self.lines.row_counts(), header.start);
+        let header_start_row = self.lines.visual_row_of_line(header.start);
         let header_end_row = self.header_end_row(header);
         let header_rows = header_end_row.saturating_sub(header_start_row).0;
         pin_row_budget(header_rows, body)
@@ -812,7 +789,7 @@ impl Renderer {
             content_row,
             WrappedRow::try_from(total - 1).unwrap_or(WrappedRow::MAX),
         );
-        let line = line_at_visual_row(self.lines.row_counts(), row);
+        let line = self.lines.line_at_visual_row(row);
         let index = file_header_index(&self.file_headers, line)?;
         Some(self.file_headers[index])
     }
@@ -821,7 +798,7 @@ impl Renderer {
         let layout = self.view_layout();
         if layout.pin_rows > 0 {
             if let Some(header) = layout.pin_header {
-                let start = visual_row_of_line(self.lines.row_counts(), header.start);
+                let start = self.lines.visual_row_of_line(header.start);
                 let end = start.saturating_add(WrappedRow(layout.pin_rows));
                 if row >= start && row < end {
                     return true;
@@ -841,7 +818,7 @@ impl Renderer {
         let mut rows = Vec::new();
         if layout.pin_rows > 0 {
             if let Some(header) = layout.pin_header {
-                let header_start = visual_row_of_line(self.lines.row_counts(), header.start);
+                let header_start = self.lines.visual_row_of_line(header.start);
                 let header_end = header_start.saturating_add(WrappedRow(layout.pin_rows));
                 rows = visual_rows_in_range(
                     &self.lines,
@@ -891,7 +868,7 @@ impl Renderer {
                 .file_header_at_row(WrappedRow::try_from(total - 1).unwrap_or(WrappedRow::MAX));
         }
         if self.row_is_in_header(content_start) {
-            let line = line_at_visual_row(self.lines.row_counts(), content_start);
+            let line = self.lines.line_at_visual_row(content_start);
             let idx = file_header_index(&self.file_headers, line)?;
             if idx == 0 {
                 return None;
