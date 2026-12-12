@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ pub(crate) struct TestRepo {
     _dir: tempfile::TempDir,
     root: PathBuf,
     home: PathBuf,
+    sl_config: Option<PathBuf>,
 }
 
 impl TestRepo {
@@ -22,15 +24,19 @@ impl TestRepo {
         let root = dir.path().join("repo");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&root).unwrap();
-        let repo = TestRepo {
+        let sl_config = if sl_config {
+            let path = home.join("sapling.conf");
+            write_user_sl_config(&path);
+            Some(path)
+        } else {
+            None
+        };
+        TestRepo {
             _dir: dir,
             root,
             home,
-        };
-        if sl_config {
-            repo.write_user_sl_config();
+            sl_config,
         }
-        repo
     }
 
     pub(crate) fn init_sl() -> TestRepo {
@@ -78,7 +84,7 @@ impl TestRepo {
     fn run_program(&self, program: &str, args: &[&str]) -> Vec<u8> {
         let mut cmd = Command::new(program);
         cmd.args(args);
-        apply_env(&mut cmd, &self.root, &self.home);
+        apply_env(&mut cmd, &self.root, &self.home, self.sl_config.as_deref());
         let out = cmd.output().unwrap();
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -87,35 +93,15 @@ impl TestRepo {
         }
         out.stdout
     }
+}
 
-    fn write_user_sl_config(&self) {
-        // Builtin config turns fsmonitor on. The user file has to
-        // override that for commands that cannot pass `--config`.
-        // cwd is HOME so configfile cannot latch onto a parent repo.
-        let mut cmd = Command::new("sl");
-        cmd.args(["configfile"]);
-        apply_env(&mut cmd, &self.home, &self.home);
-        let out = cmd.output().unwrap();
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            panic!("sl configfile failed: {stderr}");
-        }
-        let text = String::from_utf8(out.stdout).unwrap();
-        let mut user_path = None;
-        for line in text.lines() {
-            if let Some(rest) = line.strip_prefix("User config path:") {
-                user_path = Some(PathBuf::from(rest.trim()));
-            }
-        }
-        let Some(user_path) = user_path else {
-            panic!("sl configfile did not print a user config path:\n{text}");
-        };
-        if let Some(parent) = user_path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(
-            &user_path,
-            "\
+/// Builtin config turns fsmonitor on. Pointing `SL_CONFIG_PATH` at a
+/// user config file overrides it for commands that cannot pass
+/// `--config` and isolates tests from `/etc/sapling/system.conf`.
+fn write_user_sl_config(path: &Path) {
+    fs::write(
+        path,
+        "\
 [ui]
 username = Live Diff Test <live-diff-test@example.com>
 color = never
@@ -123,17 +109,21 @@ paginate = never
 [fsmonitor]
 mode = off
 ",
-        )
-        .unwrap();
-    }
+    )
+    .unwrap();
 }
 
 /// Clear the environment, keep PATH, and point HOME and git/sl
 /// identity at the fixture.
-fn apply_env(cmd: &mut Command, root: &Path, home: &Path) {
+fn apply_env(cmd: &mut Command, root: &Path, home: &Path, sl_config: Option<&Path>) {
     cmd.current_dir(root).stdin(Stdio::null()).env_clear();
     if let Some(path) = env::var_os("PATH") {
         cmd.env("PATH", path);
+    }
+    if let Some(path) = sl_config {
+        let mut value = OsString::from("user=");
+        value.push(path);
+        cmd.env("SL_CONFIG_PATH", value);
     }
     cmd.env("HOME", home)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
