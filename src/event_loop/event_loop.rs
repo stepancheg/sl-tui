@@ -96,11 +96,12 @@ impl EventLoop {
         history: History,
         size: Size,
         capture: CaptureState,
+        initial_context: u32,
         start_view: StartView,
         smartlog: SmartlogState,
     ) -> EventLoop {
         EventLoop {
-            output: OutputState::new(terminal_bg, size, history),
+            output: OutputState::new(terminal_bg, size, history, initial_context),
             files: FileListState::new(),
             smartlog,
             help_renderer: Renderer::new(terminal_bg, size),
@@ -425,13 +426,12 @@ impl EventLoop {
 
     pub(crate) fn change_context(&mut self, action: KeyAction) -> KeyResult {
         let increase = matches!(action, KeyAction::ContextMore);
-        let (next, changed) = self.capture.step_context(increase);
-        self.output.status = Some(format!("context {next}"));
+        let (next, changed) = self.output.step_context(increase);
         if changed {
-            KeyResult::Refresh
-        } else {
-            KeyResult::Continue
+            self.output.reproject_diff();
         }
+        self.output.status = Some(format!("context {next}"));
+        KeyResult::Continue
     }
 }
 
@@ -448,8 +448,6 @@ fn untracked_status_note(count: usize) -> Option<String> {
 mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicU32;
-    use std::sync::atomic::Ordering;
 
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
@@ -479,13 +477,11 @@ mod tests {
 
     struct Harness {
         el: EventLoop,
-        context: Arc<AtomicU32>,
         spec: Arc<Mutex<CaptureSpec>>,
     }
 
     impl Harness {
         fn new(diff_bytes: &[u8]) -> Harness {
-            let context = Arc::new(AtomicU32::new(3));
             let spec = Arc::new(Mutex::new(CaptureSpec::Live {
                 tool: DiffTool::Sl,
                 rev: None,
@@ -496,19 +492,19 @@ mod tests {
                 width: Width(80),
                 height: Height(12),
             };
-            let capture =
-                CaptureState::new(Arc::clone(&spec), Arc::clone(&context), Some(DiffTool::Sl));
+            let capture = CaptureState::new(Arc::clone(&spec), Some(DiffTool::Sl));
             let smartlog = SmartlogState::new(poll, pr_status_tx);
             let mut el = EventLoop::new(
                 TerminalBg::Dark,
                 History::in_memory(),
                 size,
                 capture,
+                3,
                 StartView::Diff,
                 smartlog,
             );
             el.on_command_output(parse_diff(diff_bytes));
-            Harness { el, context, spec }
+            Harness { el, spec }
         }
 
         async fn press(&mut self, code: KeyCode) -> KeyResult {
@@ -711,18 +707,39 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn test_context_keys_step_and_refresh() {
-        let mut h = Harness::new(&two_file_diff());
+    async fn test_context_keys_reproject_without_refresh() {
+        let diff = b"\
+diff --git a/a.rs b/a.rs
+--- a/a.rs
++++ a/a.rs
+@@ -1,11 +1,11 @@
+ fn demo() {
+     let a = 1;
+     let b = 2;
+     let c = 3;
+     let d = 4;
+-    let e = 5;
++    let e = 50;
+     let f = 6;
+     let g = 7;
+     let h = 8;
+     let i = 9;
+ }
+";
+        let mut h = Harness::new(diff);
+        let len_at_3 = h.el.output.renderer.lines().len();
 
         let res = h.press(KeyCode::Char('U')).await;
-        assert_eq!(true, matches!(res, KeyResult::Refresh));
-        assert_eq!(4, h.context.load(Ordering::SeqCst));
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(4, h.el.output.context);
         assert_eq!(Some("context 4"), h.el.output.status.as_deref());
+        assert_eq!(len_at_3 + 2, h.el.output.renderer.lines().len());
 
         let res = h.press(KeyCode::Char('u')).await;
-        assert_eq!(true, matches!(res, KeyResult::Refresh));
-        assert_eq!(3, h.context.load(Ordering::SeqCst));
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(3, h.el.output.context);
         assert_eq!(Some("context 3"), h.el.output.status.as_deref());
+        assert_eq!(len_at_3, h.el.output.renderer.lines().len());
     }
 
     #[tokio::test(flavor = "current_thread")]

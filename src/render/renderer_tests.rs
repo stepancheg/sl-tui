@@ -543,7 +543,7 @@ fn draw_diff(input: &[u8], width: u16, height: u16, scroll_downs: u32) -> vt100:
     let size = size(u32::from(width), u32::from(height));
     let mut renderer = Renderer::new(TerminalBg::Dark, size);
     let mut prev = FrameRenderer::new();
-    renderer.set_diff(parse_diff(input));
+    renderer.set_diff(&parse_diff(input), 3);
     for _ in 0..scroll_downs {
         renderer.scroll_down();
     }
@@ -563,7 +563,7 @@ fn test_scroll_past_first_header_after_preamble_is_one_step() {
     let mut input = String::from("commit subject\n");
     input.push_str(&context_file_diff("foo", 8));
     let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 8));
-    renderer.set_diff(parse_diff(input.as_bytes()));
+    renderer.set_diff(&parse_diff(input.as_bytes()), 3);
     assert_eq!(
         "commit subject",
         renderer.lines()[renderer.top_line_index()].plain_text()
@@ -588,7 +588,7 @@ fn test_first_header_without_body_after_preamble_is_a_stop() {
     input.push_str("diff --git a/mode b/mode\nold mode 100644\nnew mode 100755\n");
     input.push_str(&context_file_diff("foo", 8));
     let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 8));
-    renderer.set_diff(parse_diff(input.as_bytes()));
+    renderer.set_diff(&parse_diff(input.as_bytes()), 3);
     renderer.scroll_down();
     assert_eq!(
         "mode",
@@ -695,7 +695,7 @@ fn test_set_diff_keeps_file_when_earlier_file_removed() {
     let mut first = context_file_diff("aaa", 10);
     first.push_str(&context_file_diff("bbb", 10));
     first.push_str(&context_file_diff("ccc", 10));
-    renderer.set_diff(parse_diff(first.as_bytes()));
+    renderer.set_diff(&parse_diff(first.as_bytes()), 3);
     renderer.scroll_to_file(2);
     // Move onto a body line inside ccc, not the @@ header.
     renderer.scroll_down();
@@ -706,7 +706,7 @@ fn test_set_diff_keeps_file_when_earlier_file_removed() {
 
     let mut second = context_file_diff("bbb", 10);
     second.push_str(&context_file_diff("ccc", 10));
-    renderer.set_diff(parse_diff(second.as_bytes()));
+    renderer.set_diff(&parse_diff(second.as_bytes()), 3);
     assert_eq!(Some(1), renderer.current_file_index());
     assert_eq!(
         before,
@@ -720,7 +720,7 @@ fn test_set_diff_deleted_file_stays_in_slot() {
     let mut first = context_file_diff("aaa", 10);
     first.push_str(&context_file_diff("bbb", 10));
     first.push_str(&context_file_diff("ccc", 10));
-    renderer.set_diff(parse_diff(first.as_bytes()));
+    renderer.set_diff(&parse_diff(first.as_bytes()), 3);
     renderer.scroll_to_file(1);
     renderer.scroll_down();
     renderer.scroll_down();
@@ -729,7 +729,7 @@ fn test_set_diff_deleted_file_stays_in_slot() {
     // bbb is gone. The slot it occupied is now ccc; land on ccc's header.
     let mut second = context_file_diff("aaa", 10);
     second.push_str(&context_file_diff("ccc", 10));
-    renderer.set_diff(parse_diff(second.as_bytes()));
+    renderer.set_diff(&parse_diff(second.as_bytes()), 3);
     assert_eq!(Some(1), renderer.current_file_index());
     assert_eq!(
         "ccc",
@@ -769,7 +769,7 @@ fn test_scroll_bottom_keeps_last_line_and_file_header() {
     input.push_str(&context_file_diff("bar", 20));
     let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 8));
     let mut prev = FrameRenderer::new();
-    renderer.set_diff(parse_diff(input.as_bytes()));
+    renderer.set_diff(&parse_diff(input.as_bytes()), 3);
     renderer.scroll_bottom();
     let mut buf = Vec::new();
     renderer.draw(&mut buf, &mut prev).unwrap();
@@ -793,7 +793,7 @@ fn test_scroll_bottom_long_file_shows_last_lines_under_header() {
     text.push_str(" last\n");
     let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 8));
     let mut prev = FrameRenderer::new();
-    renderer.set_diff(parse_diff(text.as_bytes()));
+    renderer.set_diff(&parse_diff(text.as_bytes()), 3);
     renderer.scroll_bottom();
     let mut buf = Vec::new();
     renderer.draw(&mut buf, &mut prev).unwrap();

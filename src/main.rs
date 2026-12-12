@@ -17,7 +17,6 @@ use std::cmp;
 use std::panic;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU32;
 
 use clap::Parser;
 use tokio::sync::mpsc;
@@ -65,10 +64,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let start_view = start_view(&args, tool)?;
     let spec = Arc::new(Mutex::new(spec));
-    let context = Arc::new(AtomicU32::new(cmp::min(
-        initial_context(&args),
-        MAX_CONTEXT,
-    )));
+    let context = cmp::min(initial_context(&args), MAX_CONTEXT);
     let history = History::load_from_home().await;
 
     install_panic_hook();
@@ -82,7 +78,6 @@ async fn main() -> anyhow::Result<()> {
     let (refresh_tx, refresh_rx) = NotifyTx::pair();
     let capture_task = AbortOnDropHandle::new(tokio::spawn(capture_command_output_loop(
         Arc::clone(&spec),
-        Arc::clone(&context),
         args.interval.as_duration(),
         output_tx,
         refresh_rx,
@@ -102,17 +97,25 @@ async fn main() -> anyhow::Result<()> {
     // UI loop. The handles stay in this scope until `run` returns.
     let smartlog_actor = SmartlogActor::spawn(tool, args.interval.as_duration());
     let pr_status_actor = PrStatusActor::spawn();
-    let capture = CaptureState::new(spec, context, tool);
+    let capture = CaptureState::new(spec, tool);
     let smartlog = SmartlogState::new(smartlog_actor.poll, pr_status_actor.job_tx);
-    EventLoop::new(terminal_bg, history, size, capture, start_view, smartlog)
-        .run(
-            first_lines,
-            output_rx,
-            keys,
-            refresh_tx,
-            capture_task,
-            smartlog_actor.views_rx,
-            pr_status_actor.result_rx,
-        )
-        .await
+    EventLoop::new(
+        terminal_bg,
+        history,
+        size,
+        capture,
+        context,
+        start_view,
+        smartlog,
+    )
+    .run(
+        first_lines,
+        output_rx,
+        keys,
+        refresh_tx,
+        capture_task,
+        smartlog_actor.views_rx,
+        pr_status_actor.result_rx,
+    )
+    .await
 }

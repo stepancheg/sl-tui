@@ -20,6 +20,7 @@ use crate::event_loop::mode::Mode;
 use crate::event_loop::smartlog::open_smartlog;
 use crate::render::anchor::ScrollAnchor;
 use crate::render::renderer::Renderer;
+use crate::repo::repo::step_context;
 use crate::search::find::SearchOutcome;
 use crate::search::find::search_next;
 use crate::search::find::submit_prompt;
@@ -49,12 +50,20 @@ pub(crate) struct OutputState {
     /// `Pattern not found`, `context N`, case mode, mark error).
     pub(crate) status: Option<String>,
     marks: Marks,
-    /// Latest snapshot, kept so the file-list mode can list paths and stats.
+    /// Latest snapshot, kept so the file-list mode can list paths and stats
+    /// and context changes can re-slice hunks without re-running the diff.
     pub(crate) diff: DiffOutput,
+    /// Displayed unified-diff context lines (`u`/`U`).
+    pub(crate) context: u32,
 }
 
 impl OutputState {
-    pub(crate) fn new(terminal_bg: TerminalBg, size: Size, history: History) -> OutputState {
+    pub(crate) fn new(
+        terminal_bg: TerminalBg,
+        size: Size,
+        history: History,
+        context: u32,
+    ) -> OutputState {
         OutputState {
             renderer: Renderer::new(terminal_bg, size),
             search: Search::new(),
@@ -62,11 +71,27 @@ impl OutputState {
             status: None,
             marks: Marks::default(),
             diff: DiffOutput::message(""),
+            context,
         }
+    }
+
+    /// Step displayed unified-diff context. Returns `(next, changed)`.
+    pub(crate) fn step_context(&mut self, increase: bool) -> (u32, bool) {
+        let next = step_context(self.context, increase);
+        let changed = next != self.context;
+        self.context = next;
+        (next, changed)
     }
 
     /// Replace the diff snapshot while preserving search and mark anchors.
     pub(crate) fn apply_output(&mut self, output: DiffOutput) {
+        self.diff = output;
+        self.reproject_diff();
+    }
+
+    /// Re-project the current diff snapshot at the current context size,
+    /// preserving scroll, search, and mark anchors.
+    pub(crate) fn reproject_diff(&mut self) {
         let anchor = self.search.anchor(self.renderer.lines());
         let mark_anchors: Vec<(char, ScrollAnchor)> = self
             .marks
@@ -74,8 +99,7 @@ impl OutputState {
             .iter()
             .map(|(&name, &pos)| (name, self.renderer.anchor_at(pos)))
             .collect();
-        self.diff = output.clone();
-        self.renderer.set_diff(output);
+        self.renderer.set_diff(&self.diff, self.context);
         for (name, mark_anchor) in mark_anchors {
             self.marks
                 .rows
@@ -91,9 +115,8 @@ impl OutputState {
 
     pub(crate) fn show_loading(&mut self, label: &str) {
         self.search.clear_match();
-        let loading = DiffOutput::message(label);
-        self.diff = loading.clone();
-        self.renderer.set_diff(loading);
+        self.diff = DiffOutput::message(label);
+        self.renderer.set_diff(&self.diff, self.context);
         self.search.apply_highlight(&mut self.renderer);
         self.renderer.scroll_top();
         self.status = None;

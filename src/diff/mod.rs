@@ -1,3 +1,4 @@
+mod context;
 pub(crate) mod model;
 pub(crate) mod parse;
 pub(crate) mod preamble;

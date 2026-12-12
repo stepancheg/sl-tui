@@ -789,7 +789,7 @@ exit status: 3
         let output = parse_diff(input);
         assert_eq!(1, output.files().len());
         assert_eq!(Some(String::from("foo")), output.files()[0].new);
-        let view = DiffView::from_output(&output);
+        let view = DiffView::from_output(&output, 3);
         let text: Vec<String> = view.lines.iter().map(|l| l.plain_text()).collect();
         assert_eq!("exit status: 1", text[0]);
         assert_eq!("foo", text[1]);
@@ -802,7 +802,7 @@ exit status: 3
     fn test_non_diff_has_no_files() {
         let output = parse_diff(b"hello\nworld\n");
         assert_eq!(true, output.files().is_empty());
-        let view = DiffView::from_output(&output);
+        let view = DiffView::from_output(&output, 3);
         assert_eq!(2, view.lines.len());
         assert_eq!("hello", view.lines[0].plain_text());
         assert_eq!("world", view.lines[1].plain_text());
@@ -917,7 +917,7 @@ diff --git a/foo b/foo
     fn test_empty_input() {
         let output = parse_diff(b"");
         assert_eq!(true, output.files().is_empty());
-        let view = DiffView::from_output(&output);
+        let view = DiffView::from_output(&output, 3);
         assert_eq!(1, view.lines.len());
         assert_eq!("(no changes)", view.lines[0].plain_text());
         assert_eq!(true, view.headers.is_empty());

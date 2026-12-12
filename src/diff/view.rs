@@ -1,6 +1,7 @@
+use crate::diff::context::SubHunk;
+use crate::diff::context::slice_hunk;
 use crate::diff::model::DiffOutput;
 use crate::diff::model::FileDiff;
-use crate::diff::model::Hunk;
 use crate::diff::model::HunkLine;
 use crate::diff::model::HunkLineKind;
 use crate::diff::model::Segment;
@@ -56,10 +57,10 @@ pub(crate) struct DiffView {
 }
 
 impl DiffView {
-    /// Project a snapshot to styled lines. Diff content is drawn from
-    /// the [`FileDiff`] fields; non-diff text is drawn from its original
-    /// bytes.
-    pub(crate) fn from_output(output: &DiffOutput) -> DiffView {
+    /// Project a snapshot to styled lines at the requested context size.
+    /// Diff content is drawn from the [`FileDiff`] fields; non-diff text
+    /// is drawn from its original bytes.
+    pub(crate) fn from_output(output: &DiffOutput, context: u32) -> DiffView {
         let mut lines = Vec::new();
         let mut headers = Vec::new();
         let mut keys = Vec::new();
@@ -92,7 +93,7 @@ impl DiffView {
                     let end = lines.len();
                     headers.push(FileHeaderSpan { start, end });
                     keys.push(FileKey::of(file));
-                    push_file_body(file, &mut lines);
+                    push_file_body(file, context, &mut lines);
                     i += 1;
                 }
             }
@@ -122,7 +123,7 @@ pub(crate) fn file_header_index(headers: &[FileHeaderSpan], line: usize) -> Opti
     Some(i - 1)
 }
 
-fn push_file_body(file: &FileDiff, lines: &mut Vec<Line>) {
+fn push_file_body(file: &FileDiff, context: u32, lines: &mut Vec<Line>) {
     if file.binary {
         lines.push(Line::from_styled("Binary files differ", diff_note_style()));
     }
@@ -130,7 +131,7 @@ fn push_file_body(file: &FileDiff, lines: &mut Vec<Line>) {
         if hunk.old_len == 0
             && hunk.new_len == 0
             && hunk.section.is_empty()
-            && hunk_is_notes_only(hunk)
+            && hunk_is_notes_only(&hunk.lines)
         {
             for line in &hunk.lines {
                 lines.push(Line::from_styled(
@@ -140,40 +141,47 @@ fn push_file_body(file: &FileDiff, lines: &mut Vec<Line>) {
             }
             continue;
         }
-        lines.push(Line::from_styled(
-            &expand_tabs(&hunk_header_text(hunk)),
-            diff_hunk_header_style(),
-        ));
-        let mut i = 0;
-        while i < hunk.lines.len() {
-            match hunk.lines[i].kind {
-                HunkLineKind::Context => {
-                    let text = expand_tabs(&format!(" {text}", text = hunk.lines[i].text));
-                    lines.push(Line::from_styled(&text, Style::default()));
+        for sub in slice_hunk(hunk, context) {
+            push_sub_hunk(&sub, lines);
+        }
+    }
+}
+
+/// Append the header and styled body lines of one sliced sub-hunk.
+fn push_sub_hunk(sub: &SubHunk<'_>, lines: &mut Vec<Line>) {
+    lines.push(Line::from_styled(
+        &expand_tabs(&hunk_header_text(sub)),
+        diff_hunk_header_style(),
+    ));
+    let mut i = 0;
+    while i < sub.lines.len() {
+        match sub.lines[i].kind {
+            HunkLineKind::Context => {
+                let text = expand_tabs(&format!(" {text}", text = sub.lines[i].text));
+                lines.push(Line::from_styled(&text, Style::default()));
+                i += 1;
+            }
+            HunkLineKind::Note => {
+                let text = expand_tabs(&sub.lines[i].text);
+                lines.push(Line::from_styled(&text, diff_note_style()));
+                i += 1;
+            }
+            HunkLineKind::Delete | HunkLineKind::Insert => {
+                let del_start = i;
+                while i < sub.lines.len() && sub.lines[i].kind == HunkLineKind::Delete {
                     i += 1;
                 }
-                HunkLineKind::Note => {
-                    let text = expand_tabs(&hunk.lines[i].text);
-                    lines.push(Line::from_styled(&text, diff_note_style()));
+                let del_end = i;
+                let ins_start = i;
+                while i < sub.lines.len() && sub.lines[i].kind == HunkLineKind::Insert {
                     i += 1;
                 }
-                HunkLineKind::Delete | HunkLineKind::Insert => {
-                    let del_start = i;
-                    while i < hunk.lines.len() && hunk.lines[i].kind == HunkLineKind::Delete {
-                        i += 1;
-                    }
-                    let del_end = i;
-                    let ins_start = i;
-                    while i < hunk.lines.len() && hunk.lines[i].kind == HunkLineKind::Insert {
-                        i += 1;
-                    }
-                    let ins_end = i;
-                    push_change_block(
-                        &hunk.lines[del_start..del_end],
-                        &hunk.lines[ins_start..ins_end],
-                        lines,
-                    );
-                }
+                let ins_end = i;
+                push_change_block(
+                    &sub.lines[del_start..del_end],
+                    &sub.lines[ins_start..ins_end],
+                    lines,
+                );
             }
         }
     }
@@ -254,15 +262,11 @@ fn build_word_diff_line(
     line
 }
 
-fn hunk_is_notes_only(hunk: &Hunk) -> bool {
-    !hunk.lines.is_empty()
-        && hunk
-            .lines
-            .iter()
-            .all(|line| line.kind == HunkLineKind::Note)
+fn hunk_is_notes_only(lines: &[HunkLine]) -> bool {
+    !lines.is_empty() && lines.iter().all(|line| line.kind == HunkLineKind::Note)
 }
 
-fn hunk_header_text(hunk: &Hunk) -> String {
+fn hunk_header_text(hunk: &SubHunk<'_>) -> String {
     let mut s = String::from("@@ -");
     s.push_str(&hunk.old_start.to_string());
     if hunk.old_len != 1 {
@@ -337,7 +341,7 @@ diff --git a/src/foo.rs b/src/foo.rs
 -old
 +new
 ";
-        let view = DiffView::from_output(&parse_diff(input));
+        let view = DiffView::from_output(&parse_diff(input), 3);
         let text: Vec<String> = view.lines.iter().map(|l| l.plain_text()).collect();
         assert_eq!(
             vec![
@@ -365,7 +369,7 @@ similarity index 100%
 rename from old
 rename to new
 ";
-        let view = DiffView::from_output(&parse_diff(input));
+        let view = DiffView::from_output(&parse_diff(input), 3);
         assert_eq!("foo (new)", view.lines[0].plain_text());
         assert_eq!("old -> new", view.lines[3].plain_text());
     }
@@ -394,7 +398,7 @@ diff --git a/foo b/foo
 -this is the first line
 +that is the first paragraph
 ";
-        let view = DiffView::from_output(&parse_diff(input));
+        let view = DiffView::from_output(&parse_diff(input), 3);
         assert_eq!(
             vec![
                 ("-", diff_delete_style()),
@@ -425,7 +429,7 @@ diff --git a/foo b/foo
  ctx
 +only inserted
 ";
-        let view = DiffView::from_output(&parse_diff(input));
+        let view = DiffView::from_output(&parse_diff(input), 3);
         assert_eq!(
             vec![("-only deleted", diff_delete_style())],
             spans_of(&view.lines[2])
@@ -446,7 +450,7 @@ diff --git a/foo b/foo
 -\tthis one with one tab
 +\tthis one with two tab
 ";
-        let view = DiffView::from_output(&parse_diff(input));
+        let view = DiffView::from_output(&parse_diff(input), 3);
         // '-' occupies column 0, so the leading tab expands to 7 spaces to reach column 8.
         assert_eq!("-       this one with one tab", view.lines[2].plain_text());
         assert_eq!("+       this one with two tab", view.lines[3].plain_text());

@@ -23,8 +23,9 @@ use crate::repo::sl::command::sl_untracked_command;
 /// treated as git.
 /// Git and sl default to 3 lines of unified context.
 pub(crate) const DEFAULT_CONTEXT: u32 = 3;
-/// Upper bound so holding `U` cannot request an enormous diff.
-pub(crate) const MAX_CONTEXT: u32 = 999;
+/// Upper bound for `u`/`U` context stepping and the fixed `-U` passed
+/// to `git`/`sl` so context adjustments slice hunks client-side.
+pub(crate) const MAX_CONTEXT: u32 = 10_000;
 
 #[cfg_attr(not(test), expect(dead_code))]
 fn diff_command_in(dir: &Path) -> anyhow::Result<Vec<String>> {

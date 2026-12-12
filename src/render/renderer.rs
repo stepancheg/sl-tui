@@ -110,9 +110,9 @@ impl Renderer {
     /// headers are projected from the file-diff structure. The viewport
     /// is restored by file identity and offset within that file, not by
     /// the previous flat line index.
-    pub(crate) fn set_diff(&mut self, output: DiffOutput) {
+    pub(crate) fn set_diff(&mut self, output: &DiffOutput, context: u32) {
         let anchor = self.anchor_at(self.top_pos());
-        let view = DiffView::from_output(&output);
+        let view = DiffView::from_output(output, context);
         self.file_headers = view.headers;
         self.file_keys = view.keys;
         self.lines = LinesWithWrappedRowCount::new(view.lines, self.size.width);

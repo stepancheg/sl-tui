@@ -1,4 +1,5 @@
 use crate::repo::repo::DiffTool;
+use crate::repo::repo::MAX_CONTEXT;
 use crate::repo::repo::command_for_tool;
 use crate::repo::repo::commit_header_command_for_tool;
 
@@ -90,13 +91,13 @@ impl CaptureSpec {
         }
     }
 
-    pub(crate) fn command(&self, context: u32) -> Vec<String> {
+    pub(crate) fn command(&self) -> Vec<String> {
         match self {
             CaptureSpec::Live { tool, rev } => {
-                command_for_tool(*tool, context, rev.as_deref(), None)
+                command_for_tool(*tool, MAX_CONTEXT, rev.as_deref(), None)
             }
             CaptureSpec::Commit { tool, commit } => {
-                command_for_tool(*tool, context, None, Some(commit.as_str()))
+                command_for_tool(*tool, MAX_CONTEXT, None, Some(commit.as_str()))
             }
             CaptureSpec::Fixed { command } => command.clone(),
         }
@@ -208,11 +209,11 @@ mod tests {
                 String::from("sl"),
                 String::from("diff"),
                 String::from("-U"),
-                String::from("3"),
+                String::from("10000"),
                 String::from("--config"),
                 String::from("diff.showfunc=true"),
             ],
-            sl_default.command(3)
+            sl_default.command()
         );
         assert_eq!(false, sl_default.is_rev_prev());
         assert_eq!(true, sl_default.is_live());
@@ -229,7 +230,7 @@ mod tests {
                 String::from("."),
                 String::from("--patch"),
                 String::from("--config"),
-                String::from("diff.unified=3"),
+                String::from("diff.unified=10000"),
                 String::from("--config"),
                 String::from("diff.showfunc=true"),
                 String::from("-T"),
@@ -237,7 +238,7 @@ mod tests {
                     "commit:      {node|short}\nuser:        {author}\ndate:        {date|isodate}\ndescription:\n{desc}\n\n"
                 ),
             ],
-            sl_change.command(3)
+            sl_change.command()
         );
         assert_eq!(false, sl_change.is_rev_prev());
         assert_eq!(true, sl_change.is_live());
@@ -251,13 +252,13 @@ mod tests {
                 String::from("sl"),
                 String::from("diff"),
                 String::from("-U"),
-                String::from("3"),
+                String::from("10000"),
                 String::from("--config"),
                 String::from("diff.showfunc=true"),
                 String::from("-r"),
                 String::from("prev"),
             ],
-            sl_prev.command(3)
+            sl_prev.command()
         );
         assert_eq!(true, sl_prev.is_rev_prev());
         assert_eq!(true, sl_prev.is_live());
@@ -272,9 +273,9 @@ mod tests {
                 String::from("git"),
                 String::from("diff"),
                 String::from("--no-ext-diff"),
-                String::from("--unified=3"),
+                String::from("--unified=10000"),
             ],
-            git_default.command(3)
+            git_default.command()
         );
 
         let git_change = CaptureSpec::Commit {
@@ -288,10 +289,10 @@ mod tests {
                 String::from("-1"),
                 String::from("-p"),
                 String::from("--no-ext-diff"),
-                String::from("--unified=3"),
+                String::from("--unified=10000"),
                 String::from("HEAD"),
             ],
-            git_change.command(3)
+            git_change.command()
         );
         assert_eq!(false, git_change.is_rev_prev());
         assert_eq!(true, git_change.is_live());
@@ -313,10 +314,10 @@ mod tests {
                 String::from("git"),
                 String::from("diff"),
                 String::from("--no-ext-diff"),
-                String::from("--unified=3"),
+                String::from("--unified=10000"),
                 String::from("HEAD^"),
             ],
-            git_prev.command(3)
+            git_prev.command()
         );
         assert_eq!(true, git_prev.is_rev_prev());
 
