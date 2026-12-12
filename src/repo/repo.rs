@@ -1,3 +1,4 @@
+use std::cmp;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -95,7 +96,7 @@ pub(crate) fn parse_untracked_paths(bytes: &[u8]) -> Vec<String> {
 /// Stays put at 0 and at [`MAX_CONTEXT`].
 pub(crate) fn step_context(context: u32, increase: bool) -> u32 {
     if increase {
-        context.saturating_add(1).min(MAX_CONTEXT)
+        cmp::min(context.saturating_add(1), MAX_CONTEXT)
     } else {
         context.saturating_sub(1)
     }

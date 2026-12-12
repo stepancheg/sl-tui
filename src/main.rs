@@ -13,6 +13,7 @@ mod terminal_bg;
 mod theme;
 mod util;
 
+use std::cmp;
 use std::panic;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -190,17 +191,19 @@ fn install_panic_hook() {
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let spec = capture_spec(&args)?;
-    // `d` can switch to a working-copy mode; that needs the repo tool.
-    // A PR diff may run outside a repository, in which case the menu
-    // cannot switch.
-    let menu_tool = match &spec {
+    // Smartlog and `:diff` / `:show` need the repo tool. A PR diff may
+    // run outside a repository, in which case there is no tool.
+    let tool = match &spec {
         CaptureSpec::Live { tool, .. } => Some(*tool),
         CaptureSpec::Commit { tool, .. } => Some(*tool),
         CaptureSpec::Fixed { .. } => diff_tool().ok(),
     };
-    let start_view = start_view(&args, menu_tool)?;
+    let start_view = start_view(&args, tool)?;
     let spec = Arc::new(Mutex::new(spec));
-    let context = Arc::new(AtomicU32::new(initial_context(&args).min(MAX_CONTEXT)));
+    let context = Arc::new(AtomicU32::new(cmp::min(
+        initial_context(&args),
+        MAX_CONTEXT,
+    )));
     let history = History::load_from_home().await;
 
     install_panic_hook();
@@ -232,7 +235,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Spawn the tree actors first and hand their channel ends to the
     // UI loop. The handles stay in this scope until `run` returns.
-    let smartlog_actor = SmartlogActor::spawn(menu_tool, args.interval.as_duration());
+    let smartlog_actor = SmartlogActor::spawn(tool, args.interval.as_duration());
     let pr_status_actor = PrStatusActor::spawn();
     EventLoop::new(
         terminal_bg,
@@ -240,7 +243,7 @@ async fn main() -> anyhow::Result<()> {
         size,
         context,
         spec,
-        menu_tool,
+        tool,
         start_view,
         smartlog_actor.live,
         smartlog_actor.epoch,
@@ -259,16 +262,16 @@ async fn main() -> anyhow::Result<()> {
     .await
 }
 
-fn start_view(args: &Args, menu_tool: Option<DiffTool>) -> anyhow::Result<StartView> {
+fn start_view(args: &Args, tool: Option<DiffTool>) -> anyhow::Result<StartView> {
     match &args.command {
-        None => match menu_tool {
+        None => match tool {
             // No subcommand behaves as `sl`. A git-only repository
             // has no smartlog, so open the diff.
             Some(DiffTool::Sl) => Ok(StartView::Tree),
             Some(DiffTool::Git) => Ok(StartView::Diff),
             None => Ok(StartView::Diff),
         },
-        Some(Command::Sl(_)) => match menu_tool {
+        Some(Command::Sl(_)) => match tool {
             Some(DiffTool::Sl) => Ok(StartView::Tree),
             Some(DiffTool::Git) => anyhow::bail!("sl requires a Sapling repository"),
             None => anyhow::bail!("sl requires a Sapling repository"),

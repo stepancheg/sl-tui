@@ -213,7 +213,7 @@ impl Renderer {
                 let line = if limit == 0 {
                     0
                 } else {
-                    let hint = (*line).min(limit - 1);
+                    let hint = cmp::min(*line, limit - 1);
                     self.line_near_in(hint, 0, limit, text)
                 };
                 LinePos {
@@ -234,7 +234,7 @@ impl Renderer {
                 let (start, end) = self.file_section(file_index);
                 if start >= end {
                     return LinePos {
-                        line: start.min(self.lines.len().saturating_sub(1)),
+                        line: cmp::min(start, self.lines.len().saturating_sub(1)),
                         offset: 0,
                     };
                 }
@@ -246,7 +246,7 @@ impl Renderer {
                         offset: 0,
                     };
                 }
-                let hint = start.saturating_add(*line_offset).min(end - 1);
+                let hint = cmp::min(start.saturating_add(*line_offset), end - 1);
                 let line = if text.is_empty() {
                     hint
                 } else {
@@ -286,7 +286,7 @@ impl Renderer {
         if self.file_keys.is_empty() {
             None
         } else {
-            Some((index.min(self.file_keys.len() - 1), false))
+            Some((cmp::min(index, self.file_keys.len() - 1), false))
         }
     }
 
@@ -316,7 +316,7 @@ impl Renderer {
         if len == 0 {
             return 0;
         }
-        let hint = hint.min(len - 1);
+        let hint = cmp::min(hint, len - 1);
         if text.is_empty() {
             return hint;
         }
@@ -325,7 +325,7 @@ impl Renderer {
 
     fn line_near_in(&self, hint: usize, start: usize, end: usize, text: &str) -> usize {
         if start >= end || self.lines.is_empty() {
-            return start.min(self.lines.len().saturating_sub(1));
+            return cmp::min(start, self.lines.len().saturating_sub(1));
         }
         let hint = hint.clamp(start, end - 1);
         if self.line_text(hint) == text {
@@ -400,7 +400,7 @@ impl Renderer {
         if self.lines.is_empty() {
             return;
         }
-        let line_idx = line_idx.min(self.lines.len().saturating_sub(1));
+        let line_idx = cmp::min(line_idx, self.lines.len().saturating_sub(1));
         self.set_top_row(visual_row_of_line(self.lines.row_counts(), line_idx));
     }
 
