@@ -24,8 +24,8 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::capture::CaptureSpec;
 use crate::capture::capture_command_output_loop;
-use crate::event_loop::EventLoop;
-use crate::event_loop::StartView;
+use crate::event_loop::event_loop::EventLoop;
+use crate::event_loop::event_loop::StartView;
 use crate::interval_arg::IntervalArg;
 use crate::render::renderer::terminal_size;
 use crate::repo::pr_diff::github_pr_diff_command;
@@ -364,7 +364,7 @@ mod tests {
     use crate::Command;
     use crate::capture::CaptureSpec;
     use crate::capture_spec;
-    use crate::event_loop::StartView;
+    use crate::event_loop::event_loop::StartView;
     use crate::initial_context;
     use crate::repo::repo::DEFAULT_CONTEXT;
     use crate::repo::repo::DiffTool;
