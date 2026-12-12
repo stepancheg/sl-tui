@@ -4,7 +4,7 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 
-use crate::capture::CaptureSpec;
+use crate::capture::spec::CaptureSpec;
 use crate::diff::model::DiffOutput;
 use crate::diff::model::file_header_text;
 use crate::diff::preamble::CommitPreamble;

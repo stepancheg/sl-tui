@@ -6,7 +6,7 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 
-use crate::capture::CaptureSpec;
+use crate::capture::spec::CaptureSpec;
 use crate::diff::model::DiffOutput;
 use crate::event_loop::event_loop::EventLoop;
 use crate::event_loop::keys::KeyAction;

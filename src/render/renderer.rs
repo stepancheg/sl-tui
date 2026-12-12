@@ -24,11 +24,9 @@ use crate::render::wrap::visual_row_offset_for_byte;
 use crate::render::wrap::visual_rows_in_range;
 use crate::render::wrap::wrapped_row_of_pos;
 use crate::render::wrapped_row::WrappedRow;
-use crate::terminal::height::Height;
 use crate::terminal::line::Line;
 use crate::terminal::line::compile_search;
 use crate::terminal::size::Size;
-use crate::terminal::width::Width;
 use crate::terminal_bg::TerminalBg;
 
 /// Place in the original `\n`-separated lines, before wrapping.
@@ -891,14 +889,6 @@ impl Renderer {
             self.pos.offset = len;
         }
     }
-}
-
-pub(crate) fn terminal_size() -> io::Result<Size> {
-    let (cols, rows) = crossterm::terminal::size()?;
-    Ok(Size {
-        width: Width(u32::from(cols)),
-        height: Height(u32::from(rows)),
-    })
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@ use std::mem;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 
-use crate::capture::CaptureSpec;
+use crate::capture::spec::CaptureSpec;
 use crate::command::parse::Command;
 use crate::command::parse::CommandParse;
 use crate::command::parse::DiffTarget;

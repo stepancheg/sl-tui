@@ -23,12 +23,11 @@ use clap::Parser;
 use tokio::sync::mpsc;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::capture::CaptureSpec;
-use crate::capture::capture_command_output_loop;
+use crate::capture::spec::CaptureSpec;
+use crate::capture::worker::capture_command_output_loop;
 use crate::event_loop::event_loop::EventLoop;
 use crate::event_loop::event_loop::StartView;
 use crate::interval_arg::IntervalArg;
-use crate::render::renderer::terminal_size;
 use crate::repo::pr_diff::github_pr_diff_command;
 use crate::repo::pr_diff::origin_pr_diff_command;
 use crate::repo::pr_status_actor::PrStatusActor;
@@ -41,6 +40,7 @@ use crate::search::history::store::History;
 use crate::terminal::guard::TerminalGuard;
 use crate::terminal::guard::restore_terminal;
 use crate::terminal::key_reader::KeyReader;
+use crate::terminal::size::terminal_size;
 use crate::terminal_bg::query_terminal_bg;
 use crate::util::notify_pair::NotifyTx;
 
@@ -365,7 +365,7 @@ mod tests {
 
     use crate::Args;
     use crate::Command;
-    use crate::capture::CaptureSpec;
+    use crate::capture::spec::CaptureSpec;
     use crate::capture_spec;
     use crate::event_loop::event_loop::StartView;
     use crate::initial_context;
@@ -418,22 +418,22 @@ mod tests {
         let args = Args::try_parse_from(["sl-tui", "show"]).unwrap();
         let spec = crate::capture_spec(&args).unwrap();
         match spec {
-            crate::capture::CaptureSpec::Commit { commit, .. } => {
+            CaptureSpec::Commit { commit, .. } => {
                 assert_eq!(String::from("."), commit);
             }
-            crate::capture::CaptureSpec::Live { .. } => panic!("expected commit"),
-            crate::capture::CaptureSpec::Fixed { .. } => panic!("expected commit"),
+            CaptureSpec::Live { .. } => panic!("expected commit"),
+            CaptureSpec::Fixed { .. } => panic!("expected commit"),
         }
         let args = Args::try_parse_from(["sl-tui", "show", "abc"]).unwrap();
         match crate::capture_spec(&args).unwrap() {
-            crate::capture::CaptureSpec::Commit { commit, .. } => {
+            CaptureSpec::Commit { commit, .. } => {
                 assert_eq!(String::from("abc"), commit);
             }
             _ => panic!("expected commit"),
         }
         let args = Args::try_parse_from(["sl-tui", "show", "-r", "main"]).unwrap();
         match crate::capture_spec(&args).unwrap() {
-            crate::capture::CaptureSpec::Commit { commit, .. } => {
+            CaptureSpec::Commit { commit, .. } => {
                 assert_eq!(String::from("main"), commit);
             }
             _ => panic!("expected commit"),
@@ -472,11 +472,11 @@ mod tests {
         assert_eq!(None, diff_args(&args).github_pr);
         let spec = crate::capture_spec(&args).unwrap();
         match spec {
-            crate::capture::CaptureSpec::Fixed { command } => {
+            CaptureSpec::Fixed { command } => {
                 assert_eq!(crate::repo::pr_diff::origin_pr_diff_command(41), command);
             }
-            crate::capture::CaptureSpec::Live { .. } => panic!("expected fixed command"),
-            crate::capture::CaptureSpec::Commit { .. } => panic!("expected fixed command"),
+            CaptureSpec::Live { .. } => panic!("expected fixed command"),
+            CaptureSpec::Commit { .. } => panic!("expected fixed command"),
         }
     }
 
@@ -487,11 +487,11 @@ mod tests {
         assert_eq!(None, diff_args(&args).origin_pr);
         let spec = crate::capture_spec(&args).unwrap();
         match spec {
-            crate::capture::CaptureSpec::Fixed { command } => {
+            CaptureSpec::Fixed { command } => {
                 assert_eq!(crate::repo::pr_diff::github_pr_diff_command(41), command);
             }
-            crate::capture::CaptureSpec::Live { .. } => panic!("expected fixed command"),
-            crate::capture::CaptureSpec::Commit { .. } => panic!("expected fixed command"),
+            CaptureSpec::Live { .. } => panic!("expected fixed command"),
+            CaptureSpec::Commit { .. } => panic!("expected fixed command"),
         }
     }
 

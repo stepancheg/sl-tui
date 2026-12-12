@@ -16,7 +16,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::capture::CaptureSpec;
+use crate::capture::spec::CaptureSpec;
 use crate::diff::model::DiffOutput;
 use crate::event_loop::event::AppEvent;
 use crate::event_loop::event::EventSource;
@@ -31,7 +31,6 @@ use crate::render::frame::Frame;
 use crate::render::frame_renderer::FrameRenderer;
 use crate::render::renderer::Renderer;
 use crate::render::renderer::ScrollAnchor;
-use crate::render::renderer::terminal_size;
 use crate::repo::forge::Forge;
 use crate::repo::pr_status::PrStatus;
 use crate::repo::pr_status_actor::PrStatusBatch;
@@ -48,6 +47,7 @@ use crate::terminal::guard::run_in_main_screen;
 use crate::terminal::height::Height;
 use crate::terminal::key_reader::KeyReader;
 use crate::terminal::size::Size;
+use crate::terminal::size::terminal_size;
 use crate::terminal::width::Width;
 use crate::terminal_bg::TerminalBg;
 use crate::util::mark::Marks;
@@ -526,7 +526,7 @@ mod tests {
     use crossterm::event::KeyModifiers;
     use tokio::sync::mpsc;
 
-    use crate::capture::CaptureSpec;
+    use crate::capture::spec::CaptureSpec;
     use crate::diff::parse::parse_diff;
     use crate::event_loop::event::AppEvent;
     use crate::event_loop::event_loop::EventLoop;
