@@ -12,6 +12,7 @@ pub(crate) enum DiffTarget {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Command {
     Addrm,
+    Context(u32),
     Diff { target: DiffTarget, stat: bool },
     Goto(Option<String>),
     Help,
@@ -39,6 +40,10 @@ pub(crate) fn parse_command(input: &str) -> CommandParse {
     };
     match resolve_command_name(name) {
         "addrm" if rest.is_empty() => CommandParse::Command(Command::Addrm),
+        "context" => match parse_context_command(rest) {
+            Ok(n) => CommandParse::Command(Command::Context(n)),
+            Err(err) => CommandParse::Error(err),
+        },
         "diff" => match parse_diff_command(rest) {
             Ok(cmd) => CommandParse::Command(cmd),
             Err(err) => CommandParse::Error(err),
@@ -61,6 +66,20 @@ pub(crate) fn parse_command(input: &str) -> CommandParse {
         "sl" if rest.is_empty() => CommandParse::Command(Command::Sl),
         _ => CommandParse::Error(format!("{UNKNOWN_COMMAND_PREFIX}{trimmed}")),
     }
+}
+
+/// Parse the single numeric argument of `:context <n>`.
+fn parse_context_command(rest: &str) -> Result<u32, String> {
+    let mut tokens = rest.split_whitespace();
+    let Some(token) = tokens.next() else {
+        return Err(String::from("context: missing line count"));
+    };
+    if let Some(extra) = tokens.next() {
+        return Err(format!("context: unexpected argument: {extra}"));
+    }
+    token
+        .parse::<u32>()
+        .map_err(|_| format!("context: invalid line count: {token}"))
 }
 
 fn parse_diff_command(rest: &str) -> Result<Command, String> {
@@ -154,6 +173,34 @@ mod tests {
         assert_eq!(
             CommandParse::Error(String::from("unknown command: addrm extra")),
             parse_command("addrm extra")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Context(0)),
+            parse_command("context 0")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Context(12)),
+            parse_command("context 12")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Context(5)),
+            parse_command("c 5")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("context: missing line count")),
+            parse_command("context")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("context: invalid line count: abc")),
+            parse_command("context abc")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("context: invalid line count: -1")),
+            parse_command("context -1")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("context: unexpected argument: extra")),
+            parse_command("context 3 extra")
         );
         assert_eq!(
             CommandParse::Command(Command::Diff {

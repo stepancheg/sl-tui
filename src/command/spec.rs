@@ -11,6 +11,11 @@ pub(crate) struct CommandSpec {
     pub(crate) flags: &'static [FlagHelp],
 }
 
+const CONTEXT_FLAGS: &[FlagHelp] = &[FlagHelp {
+    flag: "<n>",
+    description: "Number of unified diff context lines",
+}];
+
 const DIFF_FLAGS: &[FlagHelp] = &[
     FlagHelp {
         flag: "-r, --rev <rev>",
@@ -47,6 +52,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "addrm",
         description: "Run sl addrm",
         flags: &[],
+    },
+    CommandSpec {
+        name: "context",
+        description: "Set diff context lines <n>",
+        flags: CONTEXT_FLAGS,
     },
     CommandSpec {
         name: "diff",

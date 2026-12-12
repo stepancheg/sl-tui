@@ -1,3 +1,4 @@
+use std::cmp;
 use std::mem;
 
 use crossterm::event::KeyCode;
@@ -20,6 +21,7 @@ use crate::event_loop::mode::Mode;
 use crate::event_loop::smartlog::open_smartlog;
 use crate::render::anchor::ScrollAnchor;
 use crate::render::renderer::Renderer;
+use crate::repo::repo::MAX_CONTEXT;
 use crate::repo::repo::step_context;
 use crate::search::find::SearchOutcome;
 use crate::search::find::search_next;
@@ -77,7 +79,13 @@ impl OutputState {
 
     /// Step displayed unified-diff context. Returns `(next, changed)`.
     pub(crate) fn step_context(&mut self, increase: bool) -> (u32, bool) {
-        let next = step_context(self.context, increase);
+        self.set_context(step_context(self.context, increase))
+    }
+
+    /// Set displayed unified-diff context (clamped to [`MAX_CONTEXT`]).
+    /// Returns `(clamped, changed)`.
+    pub(crate) fn set_context(&mut self, context: u32) -> (u32, bool) {
+        let next = cmp::min(context, MAX_CONTEXT);
         let changed = next != self.context;
         self.context = next;
         (next, changed)

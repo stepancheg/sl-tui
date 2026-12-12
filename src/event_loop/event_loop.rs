@@ -433,6 +433,15 @@ impl EventLoop {
         self.output.status = Some(format!("context {next}"));
         KeyResult::Continue
     }
+
+    /// Set displayed unified-diff context and re-project immediately.
+    pub(crate) fn set_context(&mut self, context: u32) {
+        let (next, changed) = self.output.set_context(context);
+        if changed {
+            self.output.reproject_diff();
+        }
+        self.output.status = Some(format!("context {next}"));
+    }
 }
 
 /// Status-bar note for the diff view. Hidden when there are none.
@@ -740,6 +749,16 @@ diff --git a/a.rs b/a.rs
         assert_eq!(3, h.el.output.context);
         assert_eq!(Some("context 3"), h.el.output.status.as_deref());
         assert_eq!(len_at_3, h.el.output.renderer.lines().len());
+
+        // `:context 0` sets context directly and re-projects immediately.
+        h.press(KeyCode::Char(':')).await;
+        h.type_str("context 0").await;
+        let res = h.press(KeyCode::Enter).await;
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(true, matches!(h.el.mode, Mode::Output));
+        assert_eq!(0, h.el.output.context);
+        assert_eq!(Some("context 0"), h.el.output.status.as_deref());
+        assert_eq!(len_at_3 - 6, h.el.output.renderer.lines().len());
     }
 
     #[tokio::test(flavor = "current_thread")]

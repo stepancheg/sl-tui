@@ -68,6 +68,10 @@ pub(crate) async fn on_command_key(el: &mut EventLoop, key: KeyEvent) -> KeyResu
                 CommandParse::Command(Command::Addrm) => {
                     run_sl_command(el, back, vec![String::from("addrm")])
                 }
+                CommandParse::Command(Command::Context(n)) => {
+                    el.set_context(n);
+                    close_command(el, back)
+                }
                 CommandParse::Command(Command::Diff { target, stat }) => {
                     run_diff_command(el, back, target, stat)
                 }
