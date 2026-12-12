@@ -1,4 +1,4 @@
-use crate::command::command_names;
+use crate::command::spec::command_names;
 use crate::terminal::line::Line;
 use crate::terminal::parse::parse_command_output;
 
@@ -85,7 +85,7 @@ mod tests {
     use std::cmp;
     use std::num::NonZeroU16;
 
-    use crate::command::command_names;
+    use crate::command::spec::command_names;
     use crate::help::help_lines;
     use crate::render::frame_renderer::FrameRenderer;
     use crate::render::renderer::Renderer;

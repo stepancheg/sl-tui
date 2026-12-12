@@ -5,7 +5,7 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 
-use crate::command::UNKNOWN_COMMAND_PREFIX;
+use crate::command::parse::UNKNOWN_COMMAND_PREFIX;
 use crate::render::renderer::Renderer;
 use crate::search::state::INVALID_PATTERN;
 use crate::search::state::NO_PREVIOUS_SEARCH;

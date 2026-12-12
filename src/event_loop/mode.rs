@@ -1,4 +1,4 @@
-use crate::command::CommandWidget;
+use crate::command::widget::CommandWidget;
 use crate::search::prompt::Prompt;
 use crate::util::mark::MarkOp;
 

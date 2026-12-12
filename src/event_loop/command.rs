@@ -4,11 +4,11 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 
 use crate::capture::CaptureSpec;
-use crate::command::Command;
-use crate::command::CommandParse;
-use crate::command::CommandWidget;
-use crate::command::DiffTarget;
-use crate::command::parse_command;
+use crate::command::parse::Command;
+use crate::command::parse::CommandParse;
+use crate::command::parse::DiffTarget;
+use crate::command::parse::parse_command;
+use crate::command::widget::CommandWidget;
 use crate::diff::model::DiffOutput;
 use crate::event_loop::event_loop::EventLoop;
 use crate::event_loop::mode::CommandBack;
