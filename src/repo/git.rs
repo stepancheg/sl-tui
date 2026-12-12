@@ -1,3 +1,51 @@
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+
+use anyhow::anyhow;
+use anyhow::bail;
+
+/// Metadata directories for a Git repository (`git rev-parse --git-dir`
+/// and `--git-common-dir`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GitDirs {
+    /// Per-worktree metadata directory (`HEAD`, index, worktree-local `sl/`).
+    /// For a linked worktree this is `<main>/.git/worktrees/<name>`; otherwise
+    /// it equals [`common_dir`](Self::common_dir).
+    pub(crate) git_dir: PathBuf,
+    /// Shared repository directory holding `objects/`, `refs/`, `packed-refs`,
+    /// and shared `sl/` metadata (resolved from `<git_dir>/commondir` when present).
+    pub(crate) common_dir: PathBuf,
+}
+
+/// Parse a `.git` file (worktree or submodule) into its gitdir and commondir.
+pub(crate) fn resolve_gitfile(gitfile: &Path) -> anyhow::Result<GitDirs> {
+    let text = fs::read_to_string(gitfile)?;
+    let Some(line) = text.lines().next() else {
+        bail!("empty .git file");
+    };
+    let Some(rest) = line.strip_prefix("gitdir:") else {
+        bail!("malformed .git file");
+    };
+    let gitdir_raw = Path::new(rest.trim());
+    let git_dir = if gitdir_raw.is_absolute() {
+        gitdir_raw.to_path_buf()
+    } else {
+        let Some(parent) = gitfile.parent() else {
+            return Err(anyhow!("gitdir path has no parent"));
+        };
+        parent.join(gitdir_raw)
+    };
+    let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(rel) if !rel.trim().is_empty() => git_dir.join(rel.trim()),
+        _ => git_dir.clone(),
+    };
+    Ok(GitDirs {
+        git_dir,
+        common_dir,
+    })
+}
+
 /// Commit header and message for one commit, without a patch.
 pub(crate) fn git_commit_header_command(commit: &str) -> Vec<String> {
     vec![

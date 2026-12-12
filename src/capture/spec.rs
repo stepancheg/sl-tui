@@ -3,18 +3,29 @@ use crate::repo::repo::MAX_CONTEXT;
 use crate::repo::repo::command_for_tool;
 use crate::repo::repo::commit_header_command_for_tool;
 
+/// How the capture loop refreshes a [`CaptureSpec`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RefreshMode {
+    /// Re-run on the polling interval (working-copy diffs).
+    PollWorkingCopy,
+    /// Re-run when repository VCS metadata changes (mutable commit views
+    /// such as `.`, `HEAD`, `top`, `prev`, or bookmarks).
+    WatchVcs,
+    /// Run once; re-run only on an explicit refresh (`r` / mode change).
+    Once,
+}
+
 /// What the capture loop should run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CaptureSpec {
     /// Working-copy diff (optional `rev`). Polled on an interval.
     /// Untracked files are listed with each snapshot.
     Live { tool: DiffTool, rev: Option<String> },
-    /// One commit (`sl show` / `git show`). No interval poll and no
-    /// untracked listing. `u`/`U` and `r` still re-run via refresh.
+    /// One commit (`sl log -r` / `git log -1`). No untracked listing.
+    /// Mutable revisions watch VCS metadata; fixed hashes run once.
     Commit { tool: DiffTool, commit: String },
-    /// A fixed command, such as a pull-request diff. Same once-only
-    /// behavior as [`CaptureSpec::Commit`]. The context size is not
-    /// part of the command.
+    /// A fixed command, such as a pull-request diff. Runs once; `r`
+    /// still re-runs via refresh.
     Fixed { command: Vec<String> },
 }
 
@@ -37,17 +48,25 @@ impl CaptureSpec {
         )
     }
 
-    /// Whether the capture loop re-runs on the interval.
-    /// Working-copy diffs are live. A commit named by a non-fixed
-    /// rev (such as `.`, `HEAD`, `top`, `prev`, a bookmark, or a
-    /// revset) can move or be amended, so that is live too. A hex
-    /// digest or a PR diff is not.
-    pub(crate) fn is_live(&self) -> bool {
+    /// How the capture loop should refresh this spec.
+    pub(crate) fn refresh_mode(&self) -> RefreshMode {
         match self {
-            CaptureSpec::Live { .. } => true,
-            CaptureSpec::Commit { commit, .. } => !is_fixed_revision(commit),
-            CaptureSpec::Fixed { .. } => false,
+            CaptureSpec::Live { .. } => RefreshMode::PollWorkingCopy,
+            CaptureSpec::Commit { commit, .. } => {
+                if is_fixed_revision(commit) {
+                    RefreshMode::Once
+                } else {
+                    RefreshMode::WatchVcs
+                }
+            }
+            CaptureSpec::Fixed { .. } => RefreshMode::Once,
         }
+    }
+
+    /// Whether the capture loop auto-refreshes this spec (either by
+    /// polling the working copy or by watching VCS metadata).
+    pub(crate) fn is_live(&self) -> bool {
+        !matches!(self.refresh_mode(), RefreshMode::Once)
     }
 
     /// Short name of this spec (no refresh marker).
@@ -194,6 +213,7 @@ fn strip_ancestry_suffix(mut rev: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use crate::capture::spec::CaptureSpec;
+    use crate::capture::spec::RefreshMode;
     use crate::repo::pr_diff::github_pr_diff_command;
     use crate::repo::pr_diff::origin_pr_diff_command;
     use crate::repo::repo::DiffTool;
@@ -365,6 +385,11 @@ mod tests {
                 commit: String::from(rev),
             };
             assert_eq!(true, spec.is_live(), "expected live for {rev}");
+            assert_eq!(
+                RefreshMode::WatchVcs,
+                spec.refresh_mode(),
+                "expected WatchVcs for {rev}"
+            );
         }
         let top = CaptureSpec::Commit {
             tool: DiffTool::Sl,
@@ -388,7 +413,23 @@ mod tests {
                 commit: String::from(rev),
             };
             assert_eq!(false, spec.is_live(), "expected fixed for {rev}");
+            assert_eq!(
+                RefreshMode::Once,
+                spec.refresh_mode(),
+                "expected Once for {rev}"
+            );
         }
+
+        let live = CaptureSpec::Live {
+            tool: DiffTool::Sl,
+            rev: None,
+        };
+        assert_eq!(RefreshMode::PollWorkingCopy, live.refresh_mode());
+
+        let pr = CaptureSpec::Fixed {
+            command: origin_pr_diff_command(41),
+        };
+        assert_eq!(RefreshMode::Once, pr.refresh_mode());
     }
 
     #[test]

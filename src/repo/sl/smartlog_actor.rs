@@ -11,6 +11,10 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::repo::repo::DiffTool;
 use crate::repo::sl::smartlog::SmartlogView;
 use crate::repo::sl::smartlog::fetch_smartlog;
+use crate::repo::stamp::RepoMeta;
+use crate::repo::stamp::RepoStamp;
+use crate::repo::stamp::VcsWaitOutcome;
+use crate::repo::stamp::wait_for_vcs_change;
 use crate::util::notify_pair::NotifyRx;
 use crate::util::notify_pair::NotifyTx;
 
@@ -67,6 +71,7 @@ impl SmartlogPollControl {
 
     pub(crate) fn bump_epoch(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.wake_tx.notify_one();
     }
 }
 
@@ -105,7 +110,7 @@ impl SmartlogActor {
     }
 }
 
-/// Re-query `sl smartlog` on `interval` while `live` is set.
+/// Re-query `sl smartlog` when VCS metadata changes while `live` is set.
 async fn smartlog_poll_loop(
     live: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
@@ -113,31 +118,56 @@ async fn smartlog_poll_loop(
     interval: Duration,
     tx: mpsc::Sender<SmartlogPollMsg>,
 ) {
+    let repo_meta = RepoMeta::discover();
+    let mut was_live = false;
+    let mut last_epoch = epoch.load(Ordering::SeqCst);
+    let mut last_stamp: Option<RepoStamp> = None;
+
     loop {
         if !live.load(Ordering::SeqCst) {
+            was_live = false;
             wake.notified().await;
             continue;
         }
-        tokio::select! {
-            () = tokio::time::sleep(interval) => {}
-            () = wake.notified() => {
-                continue;
-            }
+        let current_epoch = epoch.load(Ordering::SeqCst);
+        if !was_live || current_epoch != last_epoch {
+            // Re-baseline after entering smartlog mode or after a manual fetch
+            // so we do not immediately spawn a redundant `sl smartlog`.
+            was_live = true;
+            last_epoch = current_epoch;
+            last_stamp = repo_meta.as_ref().and_then(RepoMeta::read_stamp);
+        }
+        match wait_for_vcs_change(repo_meta.as_ref(), last_stamp, interval, &wake).await {
+            VcsWaitOutcome::Woken => continue,
+            VcsWaitOutcome::Changed => {}
         }
         if !live.load(Ordering::SeqCst) {
+            was_live = false;
             continue;
         }
         let seen = epoch.load(Ordering::SeqCst);
+        if seen != last_epoch {
+            continue;
+        }
+        // Record the stamp before spawning `sl smartlog` so any mutation
+        // arriving mid-fetch triggers a follow-up refresh.
+        let stamp_before = repo_meta.as_ref().and_then(RepoMeta::read_stamp);
         let view = match fetch_smartlog().await {
             Ok(view) => view,
-            Err(_) => continue,
+            Err(_) => {
+                // Retry after `interval` rather than tight-looping on a failed fetch.
+                last_stamp = None;
+                continue;
+            }
         };
         if !live.load(Ordering::SeqCst) {
+            was_live = false;
             continue;
         }
         if epoch.load(Ordering::SeqCst) != seen {
             continue;
         }
+        last_stamp = stamp_before;
         let msg = SmartlogPollMsg { epoch: seen, view };
         if tx.send(msg).await.is_err() {
             return;

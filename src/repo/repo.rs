@@ -1,9 +1,5 @@
 use std::env;
-use std::fs;
 use std::path::Path;
-
-use anyhow::anyhow;
-use anyhow::bail;
 
 use crate::repo::git::git_commit_diff_command;
 use crate::repo::git::git_commit_header_command;
@@ -13,6 +9,7 @@ use crate::repo::sl::command::sl_commit_diff_command;
 use crate::repo::sl::command::sl_commit_header_command;
 use crate::repo::sl::command::sl_diff_command;
 use crate::repo::sl::command::sl_untracked_command;
+use crate::repo::stamp::RepoMeta;
 
 /// Diff command for the repository that contains `dir`.
 ///
@@ -146,58 +143,7 @@ pub(crate) enum DiffTool {
 }
 
 fn repo_kind(start: &Path) -> anyhow::Result<DiffTool> {
-    for dir in start.ancestors() {
-        if dir.join(".sl").is_dir() {
-            return Ok(DiffTool::Sl);
-        }
-        let dot_git = dir.join(".git");
-        if dot_git.is_dir() {
-            if dot_git.join("sl").is_dir() {
-                return Ok(DiffTool::Sl);
-            }
-            return Ok(DiffTool::Git);
-        }
-        if dot_git.is_file() {
-            if gitfile_has_sl(&dot_git)? {
-                return Ok(DiffTool::Sl);
-            }
-            return Ok(DiffTool::Git);
-        }
-    }
-    bail!("not an sl or git repository")
-}
-
-/// A `.git` file (git worktree or submodule) points at the real git dir.
-/// Sapling metadata lives in that dir's `sl` folder, or in the common dir.
-fn gitfile_has_sl(gitfile: &Path) -> anyhow::Result<bool> {
-    let text = fs::read_to_string(gitfile)?;
-    let Some(line) = text.lines().next() else {
-        return Ok(false);
-    };
-    let Some(rest) = line.strip_prefix("gitdir:") else {
-        return Ok(false);
-    };
-    let gitdir_raw = Path::new(rest.trim());
-    let gitdir = if gitdir_raw.is_absolute() {
-        gitdir_raw.to_path_buf()
-    } else {
-        let Some(parent) = gitfile.parent() else {
-            return Err(anyhow!("gitdir path has no parent"));
-        };
-        parent.join(gitdir_raw)
-    };
-    if gitdir.join("sl").is_dir() {
-        return Ok(true);
-    }
-    let commondir_file = gitdir.join("commondir");
-    if commondir_file.is_file() {
-        let rel = fs::read_to_string(&commondir_file)?;
-        let common = gitdir.join(rel.trim());
-        if common.join("sl").is_dir() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(RepoMeta::discover_in(start)?.tool())
 }
 
 #[cfg(test)]

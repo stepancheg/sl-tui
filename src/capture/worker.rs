@@ -12,8 +12,12 @@ use crate::capture::snapshot::CachedUntracked;
 use crate::capture::snapshot::SnapshotCache;
 use crate::capture::snapshot::prepend_rev_prev_header;
 use crate::capture::spec::CaptureSpec;
+use crate::capture::spec::RefreshMode;
 use crate::diff::model::DiffOutput;
 use crate::repo::repo::untracked_command_for_tool;
+use crate::repo::stamp::RepoMeta;
+use crate::repo::stamp::VcsWaitOutcome;
+use crate::repo::stamp::wait_for_vcs_change;
 use crate::util::notify_pair::NotifyRx;
 
 /// Capture in a loop, sending each snapshot on `tx`.
@@ -24,10 +28,12 @@ pub(crate) async fn capture_command_output_loop(
     tx: Sender<DiffOutput>,
     refresh: NotifyRx,
 ) {
-    // A fixed commit or PR diff is not polled, and untracked files
-    // are not listed for those. `r` still re-runs via `refresh`.
-    // Non-fixed commit views (`.` / `HEAD` / `top` / etc.) are live.
+    // Working-copy diffs poll on `interval` and list untracked files.
+    // Non-fixed commit views (`.` / `HEAD` / `top` / etc.) watch VCS
+    // metadata instead of spawning subprocesses on an interval. Fixed
+    // commits and PR diffs run once until an explicit `refresh`.
     // The spec can change under `d`; re-read it each run.
+    let repo_meta = RepoMeta::discover();
     let mut cache = SnapshotCache::new();
     // An explicit refresh (mode switch, `r`) may have replaced the
     // on-screen diff with a loading line. The next completed snapshot
@@ -36,7 +42,13 @@ pub(crate) async fn capture_command_output_loop(
     let mut force_send = false;
     loop {
         let spec = shared_spec.lock().unwrap().clone();
-        let live = spec.is_live();
+        let refresh_mode = spec.refresh_mode();
+        // Record the VCS stamp *before* running the diff command so a commit
+        // or amend that lands mid-command triggers an immediate follow-up run.
+        let stamp_before = match refresh_mode {
+            RefreshMode::WatchVcs => repo_meta.as_ref().and_then(RepoMeta::read_stamp),
+            RefreshMode::PollWorkingCopy | RefreshMode::Once => None,
+        };
         let command = spec.command();
         let outcome = capture_command_output_interruptible(&command, Some(&refresh)).await;
         let (diff, diff_ok) = match outcome {
@@ -70,13 +82,10 @@ pub(crate) async fn capture_command_output_loop(
         };
         // A failed listing leaves the diff without untracked paths.
         // An interrupt restarts the whole snapshot so the count matches it.
-        // Working-copy views (including `show .` / `diff -c .`) list
-        // untracked paths. A fixed commit or PR does not.
+        // Only working-copy diffs list untracked paths; commit and PR views do not.
         let untracked_tool = match &spec {
             CaptureSpec::Live { tool, .. } => Some(*tool),
-            CaptureSpec::Commit { tool, .. } if spec.is_live() => Some(*tool),
-            CaptureSpec::Commit { .. } => None,
-            CaptureSpec::Fixed { .. } => None,
+            CaptureSpec::Commit { .. } | CaptureSpec::Fixed { .. } => None,
         };
         let untracked = match untracked_tool {
             Some(tool) => {
@@ -104,17 +113,30 @@ pub(crate) async fn capture_command_output_loop(
             }
             force_send = false;
         }
-        if live {
-            tokio::select! {
-                () = tokio::time::sleep(interval) => {}
-                () = refresh.notified() => {
-                    force_send = true;
+        match refresh_mode {
+            RefreshMode::PollWorkingCopy => {
+                tokio::select! {
+                    () = tokio::time::sleep(interval) => {}
+                    () = refresh.notified() => {
+                        force_send = true;
+                    }
                 }
             }
-        } else {
-            // Commit mode: wait for an explicit refresh only.
-            refresh.notified().await;
-            force_send = true;
+            RefreshMode::WatchVcs => {
+                match wait_for_vcs_change(repo_meta.as_ref(), stamp_before, interval, &refresh)
+                    .await
+                {
+                    VcsWaitOutcome::Changed => {}
+                    VcsWaitOutcome::Woken => {
+                        force_send = true;
+                    }
+                }
+            }
+            RefreshMode::Once => {
+                // Fixed commit or PR diff: wait for an explicit refresh only.
+                refresh.notified().await;
+                force_send = true;
+            }
         }
     }
 }
