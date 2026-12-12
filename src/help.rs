@@ -59,6 +59,7 @@ mod tests {
     use std::num::NonZeroU16;
 
     use crate::help::help_lines;
+    use crate::render::frame_renderer::FrameRenderer;
     use crate::render::renderer::Renderer;
     use crate::terminal::height::Height;
     use crate::terminal::size::Size;
@@ -132,21 +133,32 @@ mod tests {
 
     #[test]
     fn test_help_draws_key_list() {
+        let lines = help_lines();
+        let cols = u16::try_from(
+            lines
+                .iter()
+                .map(|line| line.width().0)
+                .max()
+                .unwrap_or(80)
+                .max(80),
+        )
+        .unwrap();
+        let rows = u16::try_from(lines.len() + 1).unwrap();
         let size = Size {
-            width: Width(80),
-            height: Height(45),
+            width: Width(u32::from(cols)),
+            height: Height(u32::from(rows)),
         };
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
-        renderer.set_lines(help_lines());
+        let mut prev = FrameRenderer::new();
+        renderer.set_lines(lines);
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
-        let mut parser = vt_parser(45, 80);
+        let mut parser = vt_parser(rows, cols);
         parser.process(&buf);
         assert_eq!(true, parser.screen().contents().contains("Show this help"));
         let mut ruler = String::new();
-        for col in 77..80 {
-            let cell = parser.screen().cell(44, col).unwrap();
+        for col in (cols - 3)..cols {
+            let cell = parser.screen().cell(rows - 1, col).unwrap();
             if cell.has_contents() {
                 ruler.push_str(cell.contents());
             }

@@ -157,6 +157,22 @@ fn parse_smartlog_view(bytes: &[u8]) -> anyhow::Result<SmartlogView> {
     })
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RawPr {
+    Number(u64),
+    Text(String),
+}
+
+impl RawPr {
+    fn into_u64(self) -> Option<u64> {
+        match self {
+            RawPr::Number(n) => Some(n),
+            RawPr::Text(s) => s.parse::<u64>().ok(),
+        }
+    }
+}
+
 /// Wire shape of one `sl log` JSON object. Null parents are the
 /// all-zero hash; [`SmartlogCommit`] drops those.
 #[derive(serde::Deserialize)]
@@ -168,9 +184,9 @@ struct RawCommit {
     bookmarks: Vec<String>,
     desc: String,
     /// `github_pull_request_number` is `Optional[int]`; `|json` writes
-    /// a number or null.
+    /// a number, null, or `""` when PR metadata is unavailable.
     #[serde(default)]
-    pr: Option<u64>,
+    pr: Option<RawPr>,
     #[serde(default)]
     user: String,
     #[serde(default)]
@@ -194,7 +210,7 @@ fn parse_smartlog_line(line: &str) -> anyhow::Result<SmartlogCommit> {
         phase: raw.phase,
         bookmarks: raw.bookmarks,
         desc: raw.desc,
-        github_pr: raw.pr,
+        github_pr: raw.pr.and_then(RawPr::into_u64),
         author: raw.user,
         date_unix: hgdate_unix(&raw.date),
         current: raw.cur == "1",
@@ -246,9 +262,10 @@ mod tests {
     fn test_parse_smartlog_json_lines() {
         let bytes = br#"{"bookmarks": ["main"], "desc": "say \"hi\"", "node": "aaa", "p1": "bbb", "p2": "0000000000000000000000000000000000000000", "phase": "draft", "pr": 12}
 {"bookmarks": [], "desc": "merge", "node": "ccc", "p1": "aaa", "p2": "ddd", "phase": "draft", "pr": null}
+{"bookmarks": [], "desc": "local", "node": "eee", "p1": "ccc", "p2": "0000000000000000000000000000000000000000", "phase": "draft", "pr": ""}
 "#;
         let commits = parse_smartlog(bytes).unwrap();
-        assert_eq!(2, commits.len());
+        assert_eq!(3, commits.len());
         assert_eq!(CommitDigest(String::from("aaa")), commits[0].node);
         assert_eq!(vec![CommitDigest(String::from("bbb"))], commits[0].parents);
         assert_eq!(vec![String::from("main")], commits[0].bookmarks);
@@ -256,6 +273,7 @@ mod tests {
         assert_eq!("draft", commits[0].phase);
         assert_eq!(Some(12), commits[0].github_pr);
         assert_eq!(None, commits[1].github_pr);
+        assert_eq!(None, commits[2].github_pr);
         assert_eq!(
             vec![
                 CommitDigest(String::from("aaa")),
