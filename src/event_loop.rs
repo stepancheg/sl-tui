@@ -20,8 +20,6 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::capture::CaptureSpec;
-use crate::capture::DIFF_VIEW_KINDS;
-use crate::capture::DiffViewKind;
 use crate::command::Command;
 use crate::command::CommandParse;
 use crate::command::CommandWidget;
@@ -76,7 +74,6 @@ use crate::terminal::line::fold_case;
 use crate::terminal::size::Size;
 use crate::terminal::width::Width;
 use crate::terminal_bg::TerminalBg;
-use crate::theme::diff_file_header_style;
 use crate::theme::diff_note_style;
 use crate::util::mark::MarkOp;
 use crate::util::mark::Marks;
@@ -112,7 +109,6 @@ enum SmartlogOpen {
 enum BaseView {
     Output,
     Files,
-    DiffSelect,
     Smartlog,
     Help,
 }
@@ -122,7 +118,6 @@ enum BaseView {
 enum HelpBack {
     Output,
     Files,
-    DiffSelect,
     Smartlog,
 }
 
@@ -131,7 +126,6 @@ enum HelpBack {
 enum CommandBack {
     Output,
     Files,
-    DiffSelect,
     Smartlog,
     Help(HelpBack),
 }
@@ -141,7 +135,6 @@ impl CommandBack {
         match self {
             CommandBack::Output => HelpBack::Output,
             CommandBack::Files => HelpBack::Files,
-            CommandBack::DiffSelect => HelpBack::DiffSelect,
             CommandBack::Smartlog => HelpBack::Smartlog,
             CommandBack::Help(back) => back,
         }
@@ -151,7 +144,6 @@ impl CommandBack {
         match self {
             CommandBack::Output => Mode::Output,
             CommandBack::Files => Mode::Files,
-            CommandBack::DiffSelect => Mode::DiffSelect,
             CommandBack::Smartlog => Mode::Smartlog,
             CommandBack::Help(back) => Mode::Help { back },
         }
@@ -166,8 +158,6 @@ enum Mode {
     },
     /// File list: one row per diff file. Enter jumps to that file.
     Files,
-    /// Diff-mode menu (`d`): default, `-c .`, `-r prev`.
-    DiffSelect,
     /// Sapling smartlog (`t`).
     Smartlog,
     Prompt(Prompt),
@@ -213,13 +203,11 @@ pub(crate) struct EventLoop {
     output: DiffOutput,
     /// Selected row in the file list.
     file_list_index: usize,
-    /// Capture command. `d` replaces this and wakes the capture loop.
+    /// Capture command. Smartlog and `:` commands replace this and wake the capture loop.
     spec: Arc<Mutex<CaptureSpec>>,
-    /// Repo tool for the diff-mode menu. `None` when there is no repo
-    /// (a PR diff started outside a working tree).
+    /// Repo tool for smartlog and `:diff` / `:show`. `None` when there is
+    /// no repo (a PR diff started outside a working tree).
     tool: Option<DiffTool>,
-    /// Selected row in the diff-mode menu.
-    diff_mode_index: usize,
     /// Latest smartlog snapshot for the `t` view.
     smartlog: Option<SmartlogView>,
     /// Selected commit in the smartlog view (digest and index).
@@ -273,7 +261,6 @@ impl EventLoop {
             file_list_index: 0,
             spec,
             tool,
-            diff_mode_index: 0,
             smartlog: None,
             smartlog_sel: None,
             smartlog_from_files: false,
@@ -413,13 +400,11 @@ impl EventLoop {
         match self.mode {
             Mode::Output | Mode::Prompt(_) | Mode::Dash | Mode::Mark(_) => BaseView::Output,
             Mode::Files => BaseView::Files,
-            Mode::DiffSelect => BaseView::DiffSelect,
             Mode::Smartlog => BaseView::Smartlog,
             Mode::Help { .. } => BaseView::Help,
             Mode::Command { back, .. } => match back {
                 CommandBack::Output => BaseView::Output,
                 CommandBack::Files => BaseView::Files,
-                CommandBack::DiffSelect => BaseView::DiffSelect,
                 CommandBack::Smartlog => BaseView::Smartlog,
                 CommandBack::Help(_) => BaseView::Help,
             },
@@ -439,12 +424,6 @@ impl EventLoop {
                 let mode = self.spec.lock().unwrap().status_mode_text();
                 (&self.help_renderer, left, mode, String::new())
             }
-            BaseView::DiffSelect => (
-                &self.help_renderer,
-                String::from("Enter: select"),
-                String::new(),
-                String::new(),
-            ),
             BaseView::Smartlog => {
                 let left = match &self.smartlog {
                     Some(view) => smartlog_enter_hint(view, self.smartlog_sel.as_ref(), self.tool),
@@ -488,7 +467,7 @@ impl EventLoop {
             Mode::Mark(op) => {
                 left = op.prompt_label().to_owned();
             }
-            Mode::Output | Mode::Help { .. } | Mode::Files | Mode::DiffSelect | Mode::Smartlog => {}
+            Mode::Output | Mode::Help { .. } | Mode::Files | Mode::Smartlog => {}
         }
 
         let bar = StatusBar {
@@ -556,7 +535,7 @@ impl EventLoop {
                     self.draw(out)?;
                 }
             }
-            BaseView::Help | BaseView::DiffSelect | BaseView::Smartlog => {}
+            BaseView::Help | BaseView::Smartlog => {}
         }
         Ok(())
     }
@@ -607,7 +586,6 @@ impl EventLoop {
             }
             Mode::Help { .. } => self.on_help_key(key, out),
             Mode::Files => self.on_files_key(key, out).await,
-            Mode::DiffSelect => self.on_diff_select_key(key, out),
             Mode::Smartlog => self.on_smartlog_key(key, out).await,
             Mode::Output => self.on_output_key(key, out).await,
         }?;
@@ -1060,10 +1038,6 @@ impl EventLoop {
                 self.mode = Mode::Files;
                 self.paint_file_list(true, out)?;
             }
-            HelpBack::DiffSelect => {
-                self.mode = Mode::DiffSelect;
-                self.paint_diff_select(true, out)?;
-            }
             HelpBack::Smartlog => {
                 self.mode = Mode::Smartlog;
                 self.paint_smartlog(true, out)?;
@@ -1100,14 +1074,10 @@ impl EventLoop {
     /// and `diff -r prev` modes.
     fn stat_commit_preamble(&self) -> CommitPreamble {
         let show_preamble = match self.spec.lock() {
-            Ok(spec) => {
-                matches!(*spec, CaptureSpec::Commit { .. })
-                    || spec.view_kind() == Some(DiffViewKind::RevPrev)
-            }
+            Ok(spec) => matches!(*spec, CaptureSpec::Commit { .. }) || spec.is_rev_prev(),
             Err(err) => {
                 let spec = err.into_inner();
-                matches!(*spec, CaptureSpec::Commit { .. })
-                    || spec.view_kind() == Some(DiffViewKind::RevPrev)
+                matches!(*spec, CaptureSpec::Commit { .. }) || spec.is_rev_prev()
             }
         };
         if !show_preamble {
@@ -1294,164 +1264,6 @@ impl EventLoop {
             | KeyAction::ScrollBottom
             | KeyAction::ScrollPageDown
             | KeyAction::ScrollPageUp
-            | KeyAction::Dash
-            | KeyAction::DiffMode
-            | KeyAction::SearchForward
-            | KeyAction::SearchBackward
-            | KeyAction::SearchNext
-            | KeyAction::SearchPrev
-            | KeyAction::SetMark
-            | KeyAction::GotoMark => Ok(KeyResult::Continue),
-        }
-    }
-
-    fn open_diff_select(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
-        if self.tool.is_none() {
-            self.status_error = Some(String::from("not an sl or git repository"));
-            self.draw(out)?;
-            return Ok(KeyResult::Continue);
-        }
-        let current = self.spec.lock().unwrap().view_kind();
-        self.diff_mode_index = match current {
-            Some(kind) => DIFF_VIEW_KINDS
-                .iter()
-                .position(|item| *item == kind)
-                .unwrap_or(0),
-            None => 0,
-        };
-        self.mode = Mode::DiffSelect;
-        self.help_renderer.scroll_top();
-        self.paint_diff_select(true, out)?;
-        Ok(KeyResult::Continue)
-    }
-
-    fn close_diff_select(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
-        self.mode = Mode::Output;
-        self.draw(out)?;
-        Ok(KeyResult::Continue)
-    }
-
-    fn paint_diff_select(&mut self, force: bool, out: &mut io::Stdout) -> anyhow::Result<()> {
-        let current = self.spec.lock().unwrap().view_kind();
-        let lines = diff_mode_lines(
-            self.diff_mode_index,
-            current,
-            self.help_renderer.terminal_bg(),
-        );
-        let same_lines = self.help_renderer.lines() == lines.as_slice();
-        if !same_lines {
-            self.help_renderer.set_lines(lines);
-        }
-        if force || !same_lines {
-            self.help_renderer.ensure_line_visible(self.diff_mode_index);
-        }
-        self.draw(out)?;
-        Ok(())
-    }
-
-    fn move_diff_mode_selection(
-        &mut self,
-        target: usize,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<()> {
-        let last = DIFF_VIEW_KINDS.len().saturating_sub(1);
-        self.diff_mode_index = target.min(last);
-        self.paint_diff_select(false, out)
-    }
-
-    fn apply_diff_mode_selection(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
-        let Some(tool) = self.tool else {
-            return self.close_diff_select(out);
-        };
-        let Some(kind) = DIFF_VIEW_KINDS.get(self.diff_mode_index).copied() else {
-            return self.close_diff_select(out);
-        };
-        {
-            let mut spec = self.spec.lock().unwrap();
-            *spec = CaptureSpec::for_kind(tool, kind);
-        }
-        self.mode = Mode::Output;
-        self.search.clear_match();
-        // Drop the previous diff immediately. The capture for the new
-        // mode has not finished yet.
-        let loading = DiffOutput::message(&format!("loading {}", kind.label()));
-        self.output = loading.clone();
-        self.renderer.set_diff(loading);
-        self.search.apply_highlight(&mut self.renderer);
-        self.renderer.scroll_top();
-        self.output_status = None;
-        self.draw(out)?;
-        Ok(KeyResult::Refresh)
-    }
-
-    fn on_diff_select_key(
-        &mut self,
-        key: KeyEvent,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<KeyResult> {
-        if key.kind != KeyEventKind::Press {
-            return Ok(KeyResult::Continue);
-        }
-        if key.code == KeyCode::Enter {
-            return self.apply_diff_mode_selection(out);
-        }
-        let Some(action) = key_action(&key) else {
-            return Ok(KeyResult::Continue);
-        };
-        let n = DIFF_VIEW_KINDS.len();
-        let page = list_page_size(self.size);
-        match action {
-            KeyAction::Quit => Ok(KeyResult::Quit),
-            KeyAction::DiffMode | KeyAction::DismissMessage => self.close_diff_select(out),
-            KeyAction::Help => self.open_help(HelpBack::DiffSelect, out),
-            KeyAction::Command => self.begin_command(CommandBack::DiffSelect, out),
-            KeyAction::Refresh => Ok(KeyResult::Refresh),
-            KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action, out),
-            KeyAction::ScrollDown => {
-                let next = self.diff_mode_index.saturating_add(1);
-                self.move_diff_mode_selection(next, out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollUp => {
-                let prev = self.diff_mode_index.saturating_sub(1);
-                self.move_diff_mode_selection(prev, out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollTop => {
-                self.move_diff_mode_selection(0, out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollBottom => {
-                self.move_diff_mode_selection(n.saturating_sub(1), out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollPageDown => {
-                let next = self.diff_mode_index.saturating_add(page);
-                self.move_diff_mode_selection(next, out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollPageUp => {
-                let prev = self.diff_mode_index.saturating_sub(page);
-                self.move_diff_mode_selection(prev, out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::Redraw => {
-                self.frames.invalidate();
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollViewDown => {
-                self.help_renderer.scroll_down();
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::ScrollViewUp => {
-                self.help_renderer.scroll_up();
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
-            }
-            KeyAction::FileList
-            | KeyAction::Smartlog
             | KeyAction::Dash
             | KeyAction::SearchForward
             | KeyAction::SearchBackward
@@ -1779,7 +1591,7 @@ impl EventLoop {
                 // default `diff -r .` (uncommitted changes only) and not
                 // `show` of that commit.
                 if is_current {
-                    CaptureSpec::for_kind(tool, DiffViewKind::RevPrev)
+                    CaptureSpec::rev_prev(tool)
                 } else {
                     CaptureSpec::Commit { tool, commit: rev }
                 }
@@ -1936,7 +1748,6 @@ impl EventLoop {
                 Ok(KeyResult::Continue)
             }
             KeyAction::FileList
-            | KeyAction::DiffMode
             | KeyAction::Dash
             | KeyAction::SearchForward
             | KeyAction::SearchBackward
@@ -2005,12 +1816,6 @@ impl EventLoop {
                         self.paint_file_list(true, out)?;
                         Ok(result)
                     }
-                    HelpBack::DiffSelect => {
-                        self.mode = Mode::DiffSelect;
-                        let result = self.change_context(action, out)?;
-                        self.paint_diff_select(true, out)?;
-                        Ok(result)
-                    }
                     HelpBack::Smartlog => {
                         self.mode = Mode::Smartlog;
                         let result = self.change_context(action, out)?;
@@ -2023,9 +1828,7 @@ impl EventLoop {
                     }
                 }
             }
-            KeyAction::FileList | KeyAction::DiffMode | KeyAction::Smartlog => {
-                Ok(KeyResult::Continue)
-            }
+            KeyAction::FileList | KeyAction::Smartlog => Ok(KeyResult::Continue),
             KeyAction::Dash => Ok(KeyResult::Continue),
             KeyAction::SearchForward
             | KeyAction::SearchBackward
@@ -2084,7 +1887,6 @@ impl EventLoop {
             KeyAction::Refresh => Ok(KeyResult::Refresh),
             KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action, out),
             KeyAction::FileList => self.open_file_list(out),
-            KeyAction::DiffMode => self.open_diff_select(out),
             KeyAction::Smartlog => self.open_smartlog(out).await,
             KeyAction::SearchForward | KeyAction::SearchBackward => {
                 let forward = matches!(action, KeyAction::SearchForward);
@@ -2185,7 +1987,7 @@ fn smartlog_enter_hint(
         return String::from("Enter: open");
     };
     let status = if commit.current {
-        CaptureSpec::for_kind(tool, DiffViewKind::RevPrev).mode_status()
+        CaptureSpec::rev_prev(tool).mode_status()
     } else {
         let rev = smartlog_status_rev(&commit.node.0);
         CaptureSpec::Commit {
@@ -2246,7 +2048,6 @@ fn apply_scroll_action(view: &mut Renderer, action: KeyAction) {
         | KeyAction::ContextLess
         | KeyAction::ContextMore
         | KeyAction::FileList
-        | KeyAction::DiffMode
         | KeyAction::Smartlog
         | KeyAction::SearchForward
         | KeyAction::SearchBackward
@@ -2284,34 +2085,7 @@ enum KeyAction {
     ContextLess,
     ContextMore,
     FileList,
-    DiffMode,
     Smartlog,
-}
-
-fn diff_mode_lines(
-    selected: usize,
-    current: Option<DiffViewKind>,
-    terminal_bg: TerminalBg,
-) -> Vec<Line> {
-    let mut lines = Vec::new();
-    for (i, kind) in DIFF_VIEW_KINDS.iter().enumerate() {
-        let selected_row = i == selected;
-        let mut name_style = diff_file_header_style();
-        let mut mark_style = diff_note_style();
-        if selected_row {
-            let bg = Some(terminal_bg.row_highlight());
-            name_style.bg = bg;
-            mark_style.bg = bg;
-        }
-        let mut line = Line::new();
-        line.push_styled(if selected_row { "> " } else { "  " }, name_style);
-        line.push_styled(kind.label(), name_style);
-        if current == Some(*kind) {
-            line.push_styled("  *", mark_style);
-        }
-        lines.push(line);
-    }
-    lines
 }
 
 fn list_page_size(size: Size) -> usize {
@@ -2383,12 +2157,6 @@ fn key_action(key: &KeyEvent) -> Option<KeyAction> {
                 && !key.modifiers.contains(KeyModifiers::ALT) =>
         {
             Some(KeyAction::FileList)
-        }
-        KeyCode::Char('d')
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
-            Some(KeyAction::DiffMode)
         }
         KeyCode::Char('t')
             if !key.modifiers.contains(KeyModifiers::CONTROL)
@@ -2512,11 +2280,9 @@ mod tests {
     use crossterm::event::KeyEventState;
     use crossterm::event::KeyModifiers;
 
-    use crate::capture::DiffViewKind;
     use crate::event_loop::FileListNav;
     use crate::event_loop::FileListScroll;
     use crate::event_loop::KeyAction;
-    use crate::event_loop::diff_mode_lines;
     use crate::event_loop::file_list_nav;
     use crate::event_loop::key_action;
     use crate::event_loop::smartlog_enter_hint;
@@ -2526,17 +2292,7 @@ mod tests {
     use crate::repo::sl::smartlog::SmartlogCommit;
     use crate::repo::sl::smartlog::SmartlogView;
     use crate::smartlog::SmartlogSelection;
-    use crate::terminal_bg::TerminalBg;
     use crate::util::time::ts_secs::TimestampsSecs;
-
-    #[test]
-    fn test_diff_mode_lines_mark_current_and_selection() {
-        let lines = diff_mode_lines(1, Some(DiffViewKind::Default), TerminalBg::Dark);
-        assert_eq!(3, lines.len());
-        assert_eq!("  diff -r .  *", lines[0].plain_text());
-        assert_eq!("> diff -c .", lines[1].plain_text());
-        assert_eq!("  diff -r prev", lines[2].plain_text());
-    }
 
     fn commit(node: &str, current: bool) -> SmartlogCommit {
         SmartlogCommit {

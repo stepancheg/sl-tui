@@ -162,33 +162,6 @@ pub(crate) enum CaptureSpec {
     Fixed { command: Vec<String> },
 }
 
-/// Choices on the `d` diff-mode menu.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DiffViewKind {
-    /// Tool default working-copy diff.
-    Default,
-    /// Diff introduced by the current commit (`-c .` / `show HEAD`).
-    ChangeCurrent,
-    /// Working copy against the previous commit (`-r prev` / `HEAD^`).
-    RevPrev,
-}
-
-pub(crate) const DIFF_VIEW_KINDS: [DiffViewKind; 3] = [
-    DiffViewKind::Default,
-    DiffViewKind::ChangeCurrent,
-    DiffViewKind::RevPrev,
-];
-
-impl DiffViewKind {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            DiffViewKind::Default => "diff -r .",
-            DiffViewKind::ChangeCurrent => "diff -c .",
-            DiffViewKind::RevPrev => "diff -r prev",
-        }
-    }
-}
-
 /// Status-bar name for a fixed PR (or other) command.
 fn fixed_command_status(command: &[String]) -> String {
     let Some(program) = command.first() else {
@@ -234,43 +207,22 @@ fn prev_rev(tool: DiffTool) -> &'static str {
 }
 
 impl CaptureSpec {
-    pub(crate) fn for_kind(tool: DiffTool, kind: DiffViewKind) -> CaptureSpec {
-        match kind {
-            DiffViewKind::Default => CaptureSpec::Live { tool, rev: None },
-            DiffViewKind::ChangeCurrent => CaptureSpec::Commit {
-                tool,
-                commit: String::from(current_commit_rev(tool)),
-            },
-            DiffViewKind::RevPrev => CaptureSpec::Live {
-                tool,
-                rev: Some(String::from(prev_rev(tool))),
-            },
+    /// Working copy against the parent of the current commit (`prev` / `HEAD^`).
+    pub(crate) fn rev_prev(tool: DiffTool) -> CaptureSpec {
+        CaptureSpec::Live {
+            tool,
+            rev: Some(String::from(prev_rev(tool))),
         }
     }
 
-    /// Which menu row this spec is, if it is one of the three modes.
-    pub(crate) fn view_kind(&self) -> Option<DiffViewKind> {
-        match self {
-            CaptureSpec::Live { tool: _, rev: None } => Some(DiffViewKind::Default),
+    pub(crate) fn is_rev_prev(&self) -> bool {
+        matches!(
+            self,
             CaptureSpec::Live {
                 tool,
                 rev: Some(rev),
-            } => {
-                if rev == prev_rev(*tool) {
-                    Some(DiffViewKind::RevPrev)
-                } else {
-                    None
-                }
-            }
-            CaptureSpec::Commit { tool, commit } => {
-                if commit == current_commit_rev(*tool) {
-                    Some(DiffViewKind::ChangeCurrent)
-                } else {
-                    None
-                }
-            }
-            CaptureSpec::Fixed { .. } => None,
-        }
+            } if rev == prev_rev(*tool)
+        )
     }
 
     /// Whether the capture loop re-runs on the interval.
@@ -288,23 +240,32 @@ impl CaptureSpec {
 
     /// Short name of this spec (no refresh marker).
     pub(crate) fn mode_status(&self) -> String {
-        if let Some(kind) = self.view_kind() {
-            return String::from(kind.label());
-        }
         match self {
+            CaptureSpec::Live { rev: None, .. } => String::from("diff -r ."),
             CaptureSpec::Live {
                 tool,
                 rev: Some(rev),
-            } => match tool {
-                DiffTool::Sl => format!("diff -r {rev}"),
-                DiffTool::Git => format!("diff {rev}"),
-            },
-            CaptureSpec::Commit { tool, commit } => match tool {
-                DiffTool::Sl => format!("diff -c {commit}"),
-                DiffTool::Git => format!("show {commit}"),
-            },
+            } => {
+                if rev == prev_rev(*tool) {
+                    String::from("diff -r prev")
+                } else {
+                    match tool {
+                        DiffTool::Sl => format!("diff -r {rev}"),
+                        DiffTool::Git => format!("diff {rev}"),
+                    }
+                }
+            }
+            CaptureSpec::Commit { tool, commit } => {
+                if commit == current_commit_rev(*tool) {
+                    String::from("diff -c .")
+                } else {
+                    match tool {
+                        DiffTool::Sl => format!("diff -c {commit}"),
+                        DiffTool::Git => format!("show {commit}"),
+                    }
+                }
+            }
             CaptureSpec::Fixed { command } => fixed_command_status(command),
-            CaptureSpec::Live { rev: None, .. } => String::from("diff -r ."),
         }
     }
 
@@ -334,7 +295,7 @@ impl CaptureSpec {
     /// Used by `diff -r prev` so the current commit title and message appear
     /// above the combined commit + uncommitted diff.
     fn preamble_command(&self) -> Option<Vec<String>> {
-        if self.view_kind() != Some(DiffViewKind::RevPrev) {
+        if !self.is_rev_prev() {
             return None;
         }
         let CaptureSpec::Live { tool, .. } = self else {
@@ -630,7 +591,6 @@ mod tests {
 
     use crate::capture::CaptureOutcome;
     use crate::capture::CaptureSpec;
-    use crate::capture::DiffViewKind;
     use crate::capture::capture_command_output_interruptible;
     use crate::capture::drain_nonblocking;
     use crate::capture::prepend_rev_prev_header;
@@ -646,16 +606,14 @@ mod tests {
     }
 
     #[test]
-    fn test_diff_view_kind_commands() {
+    fn test_capture_spec_commands() {
         use crate::capture::CaptureSpec;
-        use crate::capture::DiffViewKind;
         use crate::repo::repo::DiffTool;
 
-        assert_eq!("diff -r .", DiffViewKind::Default.label());
-        assert_eq!("diff -c .", DiffViewKind::ChangeCurrent.label());
-        assert_eq!("diff -r prev", DiffViewKind::RevPrev.label());
-
-        let sl_default = CaptureSpec::for_kind(DiffTool::Sl, DiffViewKind::Default);
+        let sl_default = CaptureSpec::Live {
+            tool: DiffTool::Sl,
+            rev: None,
+        };
         assert_eq!(
             vec![
                 String::from("sl"),
@@ -667,10 +625,13 @@ mod tests {
             ],
             sl_default.command(3)
         );
-        assert_eq!(Some(DiffViewKind::Default), sl_default.view_kind());
+        assert_eq!(false, sl_default.is_rev_prev());
         assert_eq!(true, sl_default.is_live());
 
-        let sl_change = CaptureSpec::for_kind(DiffTool::Sl, DiffViewKind::ChangeCurrent);
+        let sl_change = CaptureSpec::Commit {
+            tool: DiffTool::Sl,
+            commit: String::from("."),
+        };
         assert_eq!(
             vec![
                 String::from("sl"),
@@ -689,13 +650,13 @@ mod tests {
             ],
             sl_change.command(3)
         );
-        assert_eq!(Some(DiffViewKind::ChangeCurrent), sl_change.view_kind());
+        assert_eq!(false, sl_change.is_rev_prev());
         assert_eq!(true, sl_change.is_live());
         assert_eq!("diff -c .", sl_change.mode_status());
         assert_eq!("diff -c . (R)", sl_change.status_mode_text());
         assert_eq!("diff -r . (R)", sl_default.status_mode_text());
 
-        let sl_prev = CaptureSpec::for_kind(DiffTool::Sl, DiffViewKind::RevPrev);
+        let sl_prev = CaptureSpec::rev_prev(DiffTool::Sl);
         assert_eq!(
             vec![
                 String::from("sl"),
@@ -709,11 +670,14 @@ mod tests {
             ],
             sl_prev.command(3)
         );
-        assert_eq!(Some(DiffViewKind::RevPrev), sl_prev.view_kind());
+        assert_eq!(true, sl_prev.is_rev_prev());
         assert_eq!(true, sl_prev.is_live());
         assert_eq!("diff -r prev", sl_prev.mode_status());
 
-        let git_default = CaptureSpec::for_kind(DiffTool::Git, DiffViewKind::Default);
+        let git_default = CaptureSpec::Live {
+            tool: DiffTool::Git,
+            rev: None,
+        };
         assert_eq!(
             vec![
                 String::from("git"),
@@ -724,7 +688,10 @@ mod tests {
             git_default.command(3)
         );
 
-        let git_change = CaptureSpec::for_kind(DiffTool::Git, DiffViewKind::ChangeCurrent);
+        let git_change = CaptureSpec::Commit {
+            tool: DiffTool::Git,
+            commit: String::from("HEAD"),
+        };
         assert_eq!(
             vec![
                 String::from("git"),
@@ -737,7 +704,7 @@ mod tests {
             ],
             git_change.command(3)
         );
-        assert_eq!(Some(DiffViewKind::ChangeCurrent), git_change.view_kind());
+        assert_eq!(false, git_change.is_rev_prev());
         assert_eq!(true, git_change.is_live());
         assert_eq!("diff -c .", git_change.mode_status());
         assert_eq!("diff -c . (R)", git_change.status_mode_text());
@@ -751,7 +718,7 @@ mod tests {
             fixed.mode_status()
         );
 
-        let git_prev = CaptureSpec::for_kind(DiffTool::Git, DiffViewKind::RevPrev);
+        let git_prev = CaptureSpec::rev_prev(DiffTool::Git);
         assert_eq!(
             vec![
                 String::from("git"),
@@ -762,7 +729,7 @@ mod tests {
             ],
             git_prev.command(3)
         );
-        assert_eq!(Some(DiffViewKind::RevPrev), git_prev.view_kind());
+        assert_eq!(true, git_prev.is_rev_prev());
 
         assert_eq!("diff -r .", sl_default.mode_status());
         assert_eq!("diff -c .", sl_change.mode_status());
@@ -850,11 +817,17 @@ mod tests {
 
     #[test]
     fn test_rev_prev_preamble_includes_commit_header_and_uncommitted_note() {
-        let sl_prev = CaptureSpec::for_kind(DiffTool::Sl, DiffViewKind::RevPrev);
+        let sl_prev = CaptureSpec::rev_prev(DiffTool::Sl);
         assert_eq!(true, sl_prev.preamble_command().is_some());
-        let sl_default = CaptureSpec::for_kind(DiffTool::Sl, DiffViewKind::Default);
+        let sl_default = CaptureSpec::Live {
+            tool: DiffTool::Sl,
+            rev: None,
+        };
         assert_eq!(None, sl_default.preamble_command());
-        let sl_change = CaptureSpec::for_kind(DiffTool::Sl, DiffViewKind::ChangeCurrent);
+        let sl_change = CaptureSpec::Commit {
+            tool: DiffTool::Sl,
+            commit: String::from("."),
+        };
         assert_eq!(None, sl_change.preamble_command());
 
         let sl_header = b"commit:      0123456789ab\nuser:        Test\ndate:        2026-01-01\ndescription:\nSubject line\n\n".to_vec();

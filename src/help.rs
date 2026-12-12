@@ -1,40 +1,37 @@
+use crate::command::command_names;
 use crate::terminal::line::Line;
 use crate::terminal::parse::parse_command_output;
 
 const HELP: &str = "\
 Mode switch
 
-  d              Diff mode
   t              Smartlog
   s              Diff stat
-  r              Run the diff command now
-  u              Decrease context
-  U              Increase context
+  :              Command line ({COMMANDS})
+  h              Toggle help
 
-In the diff mode list, j/k move, Enter selects, Esc or d returns.
-In smartlog, j/k move, Enter opens that commit (or diff -r prev on @).
-c opens diff -c and v opens diff -r for that commit (. if it is the top @).
-The tree is re-queried on the diff interval; r re-queries now.
-PR review and CI status load in the background (GitHub and Origin).
-Esc or t returns.
-Modes are diff -r ., diff -c ., and diff -r prev
-(git: default diff, show HEAD, diff HEAD^).
-In the diff stat, j/k move, Enter or s goes to the file, t opens smartlog, Esc returns, q quits.
-Untracked files are listed after the stat.
+General
+
+  r              Refresh now
+  q              Quit (or close help)
+  ^l             Redraw
 
 Navigation
 
-  h              Show this help
-  :              Command line (:help, :sl, :diff, :show, :goto, :prev, :next)
-  q              Quit
-  j, Down, Enter Scroll down
-  k, Up          Scroll up
+  j, Down        Scroll or move down
+  k, Up          Scroll or move up
   ^e             Scroll down, cursor stays
   ^y             Scroll up, cursor stays
   Space, PgDn    Page down
   PgUp           Page up
   g, Home        Top
   G, End         Bottom
+
+Diff
+
+  u              Decrease context
+  U              Increase context
+  Enter          Scroll down
   /              Regex search forward from the top of the screen
   ?              Regex search backward from the bottom of the screen
   n              Repeat search
@@ -43,21 +40,51 @@ Navigation
   'x             Go to mark x
   -i             Toggle ignore case
   -I             Always ignore case
-  ^l             Redraw
 
-q or h closes this page.
-In the prompt, Enter searches. Up and Down recall previous searches.
-Esc cancels the prompt or clears Pattern not found.
+Diff stat (s)
+
+  j, k           Select file (untracked files follow the stat)
+  Enter, s       Jump to file in diff
+  t              Open smartlog
+  Esc            Return
+
+Smartlog (t)
+
+  j, k           Select commit
+  Enter          Open commit (diff -r prev on @)
+  c              Open diff -c for commit (. on @)
+  v              Open diff -r for commit (. on @)
+  r              Re-query tree now (auto-refreshes on interval)
+  Esc, t         Return
+
+Search prompt (/, ?)
+
+  Enter          Run search
+  Up, Down       Recall search history
+  Esc            Cancel prompt or clear Pattern not found
+
+Command line (:)
+
+  Tab            Complete command
+  Up, Down       Select completion
+  Enter          Apply completion or run command
+  Esc            Cancel
 ";
 
 pub(crate) fn help_lines() -> Vec<Line> {
-    parse_command_output(HELP.as_bytes())
+    let commands = command_names()
+        .map(|name| format!(":{name}"))
+        .collect::<Vec<String>>()
+        .join(", ");
+    let text = HELP.replace("{COMMANDS}", &commands);
+    parse_command_output(text.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU16;
 
+    use crate::command::command_names;
     use crate::help::help_lines;
     use crate::render::frame_renderer::FrameRenderer;
     use crate::render::renderer::Renderer;
@@ -87,14 +114,20 @@ mod tests {
             .collect::<Vec<String>>()
             .join("\n");
         assert_eq!(true, text.contains("Mode switch"));
+        assert_eq!(true, text.contains("General"));
         assert_eq!(true, text.contains("Navigation"));
-        assert_eq!(true, text.contains("h              Show this help"));
+        assert_eq!(true, text.contains("Diff\n"));
+        assert_eq!(true, text.contains("Smartlog (t)"));
+        assert_eq!(true, text.contains("Diff stat (s)"));
+        assert_eq!(true, text.contains("Search prompt (/, ?)"));
+        assert_eq!(true, text.contains("Command line (:)"));
+        assert_eq!(true, text.contains("h              Toggle help"));
+        assert_eq!(true, text.contains("r              Refresh now"));
         assert_eq!(
             true,
-            text.contains("r              Run the diff command now")
+            text.contains("\n  q              Quit (or close help)\n")
         );
-        assert_eq!(true, text.contains("q              Quit"));
-        assert_eq!(true, text.contains("q or h closes this page."));
+        assert_eq!(true, text.contains("^l             Redraw"));
         assert_eq!(
             true,
             text.contains("/              Regex search forward from the top of the screen")
@@ -120,15 +153,22 @@ mod tests {
         );
         assert_eq!(true, text.contains("'x             Go to mark x"));
         assert_eq!(true, text.contains("s              Diff stat"));
-        assert_eq!(true, text.contains("d              Diff mode"));
         assert_eq!(true, text.contains("t              Smartlog"));
         assert_eq!(true, text.contains("u              Decrease context"));
         assert_eq!(true, text.contains("U              Increase context"));
-        assert_eq!(true, text.contains("Up and Down recall previous searches."));
+        assert_eq!(true, text.contains("Up, Down       Recall search history"));
+        assert_eq!(true, text.contains("Tab            Complete command"));
         assert_eq!(
             true,
-            text.contains("Untracked files are listed after the stat.")
+            text.contains("Select file (untracked files follow the stat)")
         );
+        let command_line = text
+            .lines()
+            .find(|line| line.contains("Command line ("))
+            .unwrap();
+        for name in command_names() {
+            assert_eq!(true, command_line.contains(&format!(":{name}")));
+        }
     }
 
     #[test]
@@ -155,7 +195,7 @@ mod tests {
         renderer.draw(&mut buf, &mut prev).unwrap();
         let mut parser = vt_parser(rows, cols);
         parser.process(&buf);
-        assert_eq!(true, parser.screen().contents().contains("Show this help"));
+        assert_eq!(true, parser.screen().contents().contains("Toggle help"));
         let mut ruler = String::new();
         for col in (cols - 3)..cols {
             let cell = parser.screen().cell(rows - 1, col).unwrap();

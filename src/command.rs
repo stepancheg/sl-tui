@@ -124,6 +124,10 @@ const COMMANDS: &[CommandSpec] = &[
     },
 ];
 
+pub(crate) fn command_names() -> impl Iterator<Item = &'static str> {
+    COMMANDS.iter().map(|spec| spec.name)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CommandParse {
     Empty,
