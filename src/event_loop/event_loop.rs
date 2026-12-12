@@ -53,10 +53,6 @@ use crate::terminal_bg::TerminalBg;
 use crate::util::mark::Marks;
 use crate::util::notify_pair::NotifyTx;
 
-/// Maximum queued events drained before painting a frame, so a sustained
-/// input stream still repaints smoothly.
-const MAX_DRAIN_PER_FRAME: usize = 64;
-
 enum EventResult {
     Continue,
     Quit,
@@ -256,7 +252,8 @@ impl EventLoop {
                     }
                 }
                 drained += 1;
-                if drained >= MAX_DRAIN_PER_FRAME {
+                // Cap draining per frame so a sustained input stream still repaints smoothly.
+                if drained >= 64 {
                     break;
                 }
                 next = events.try_next().await?;
