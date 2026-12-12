@@ -397,9 +397,7 @@ impl Repo {
             }
             Kind::SlOnGit => {
                 repo.ok("git", &["-c", "init.defaultBranch=master", "init", "-q"]);
-                // Any sl command in a git repo creates `.git/sl`.
-                repo.ok("sl", &["status"]);
-                assert_eq!(true, repo.path().join(".git/sl").is_dir());
+                assert_eq!(true, repo.path().join(".git").is_dir());
                 assert_eq!(false, repo.path().join(".sl").exists());
             }
         }
@@ -441,7 +439,11 @@ impl Repo {
                 self.ok("git", &["commit", "-q", "-m", message]);
             }
             Kind::Sl => self.inner.sl_commit(message),
-            Kind::SlOnGit => self.inner.sl_commit(message),
+            Kind::SlOnGit => {
+                self.inner.sl_commit(message);
+                assert_eq!(true, self.path().join(".git/sl").is_dir());
+                assert_eq!(false, self.path().join(".sl").exists());
+            }
         }
     }
 
@@ -453,7 +455,12 @@ impl Repo {
                 hash.trim().to_owned()
             }
             Kind::Sl => self.inner.sl_commit_id(message),
-            Kind::SlOnGit => self.inner.sl_commit_id(message),
+            Kind::SlOnGit => {
+                let hash = self.inner.sl_commit_id(message);
+                assert_eq!(true, self.path().join(".git/sl").is_dir());
+                assert_eq!(false, self.path().join(".sl").exists());
+                hash
+            }
         }
     }
 

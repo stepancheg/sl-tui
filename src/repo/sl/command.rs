@@ -94,9 +94,8 @@ mod tests {
     fn test_sl_commit_diff_command_output_git_mode() {
         let repo = TestRepo::prepare(true);
         repo.ok("git", &["-c", "init.defaultBranch=master", "init", "-q"]);
-        // Any sl command in a git repo creates `.git/sl`.
-        repo.ok("sl", &["status"]);
         check_sl_commit_diff_command_output(&repo);
+        assert_eq!(true, repo.path().join(".git/sl").is_dir());
     }
 
     /// Raw stdout of `sl_diff_command`. The changed line is outside
@@ -111,8 +110,8 @@ mod tests {
     fn test_sl_diff_command_output_git_mode() {
         let repo = TestRepo::prepare(true);
         repo.ok("git", &["-c", "init.defaultBranch=master", "init", "-q"]);
-        repo.ok("sl", &["status"]);
         check_sl_diff_command_output(&repo);
+        assert_eq!(true, repo.path().join(".git/sl").is_dir());
     }
 
     fn check_sl_diff_command_output(repo: &TestRepo) {
