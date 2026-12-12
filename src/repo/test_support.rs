@@ -51,10 +51,14 @@ impl TestRepo {
         fs::write(path, contents).unwrap();
     }
 
-    /// `sl addremove` + `sl commit -m`, then the full node id of `.`.
-    pub(crate) fn sl_commit(&self, message: &str) -> String {
-        self.ok("sl", &["addremove"]);
-        self.ok("sl", &["commit", "-m", message]);
+    /// `sl commit -A -m`.
+    pub(crate) fn sl_commit(&self, message: &str) {
+        self.ok("sl", &["commit", "-A", "-m", message]);
+    }
+
+    /// `sl commit -A -m`, then the full node id of `.`.
+    pub(crate) fn sl_commit_id(&self, message: &str) -> String {
+        self.sl_commit(message);
         let hash = self.ok("sl", &["log", "-r", ".", "-T", "{node}\n"]);
         hash.trim().to_owned()
     }

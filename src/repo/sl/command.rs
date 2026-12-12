@@ -145,7 +145,7 @@ diff --git a/lib.rs b/lib.rs
         repo.write("lib.rs", FN_BEFORE);
         repo.sl_commit("first");
         repo.write("lib.rs", FN_AFTER);
-        let c2 = repo.sl_commit("second");
+        let c2 = repo.sl_commit_id("second");
         let stdout = repo.run_ok(&sl_commit_diff_command(3, &c2));
         let text = String::from_utf8(stdout).unwrap();
         let expected = "\

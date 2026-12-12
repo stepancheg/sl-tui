@@ -302,12 +302,12 @@ mod tests {
         //   o  root
         let repo = TestRepo::init_sl();
         repo.write("a.txt", "root\n");
-        let root = sl_commit(&repo, "root");
+        let root = repo.sl_commit_id("root");
         repo.write("b.txt", "left\n");
-        let left = sl_commit(&repo, "left\n\nbody");
+        let left = repo.sl_commit_id("left\n\nbody");
         repo.ok("sl", &["goto", "-q", &root]);
         repo.write("c.txt", "right\n");
-        let right = sl_commit(&repo, "right");
+        let right = repo.sl_commit_id("right");
 
         let bytes = repo.run_ok(&sl_smartlog_command());
         let view = crate::repo::sl::smartlog::parse_smartlog_view(&bytes).unwrap();
@@ -382,12 +382,5 @@ mod tests {
         assert_eq!(Some(1), find_commit_index(&view, "HEAD"));
         // Ambiguous one-character prefix.
         assert_eq!(None, find_commit_index(&view, ""));
-    }
-
-    fn sl_commit(repo: &TestRepo, message: &str) -> String {
-        repo.ok("sl", &["addremove"]);
-        repo.ok("sl", &["commit", "-m", message]);
-        let hash = repo.ok("sl", &["log", "-r", ".", "-T", "{node}\n"]);
-        hash.trim().to_owned()
     }
 }

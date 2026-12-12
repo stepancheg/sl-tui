@@ -248,7 +248,7 @@ fn check_diff_command_context_two(repo: &Repo) {
 fn check_diff_command_rev(repo: &Repo) {
     let dir = repo.path();
     write_file(dir, "a.txt", "base\n");
-    let c1 = repo.commit("base");
+    let c1 = repo.commit_id("base");
     write_file(dir, "a.txt", "base\nsecond\n");
     repo.commit("second");
     write_file(dir, "a.txt", "base\nsecond\nworktree\n");
@@ -290,7 +290,7 @@ fn check_commit_diff_command_one_commit(repo: &Repo) {
     write_file(dir, "a.txt", "one\ntwo\nthree\n");
     repo.commit("first");
     write_file(dir, "a.txt", "one\nTWO\nthree\n");
-    let c2 = repo.commit("second");
+    let c2 = repo.commit_id("second");
 
     let stdout = repo.run_ok(&repo.commit_diff_command(3, &c2));
     assert_commit_diff_preamble(repo, &stdout, "second");
@@ -313,7 +313,7 @@ fn check_commit_diff_command_one_commit(repo: &Repo) {
 fn check_commit_diff_command_root(repo: &Repo) {
     let dir = repo.path();
     write_file(dir, "a.txt", "one\ntwo\n");
-    let c1 = repo.commit("root");
+    let c1 = repo.commit_id("root");
     write_file(dir, "a.txt", "one\ntwo\nworktree\n");
 
     let stdout = repo.run_ok(&repo.commit_diff_command(3, &c1));
@@ -337,7 +337,7 @@ fn check_commit_diff_command_rename(repo: &Repo) {
     write_file(dir, "old.txt", "hello\nworld\n");
     repo.commit("add");
     fs::rename(dir.join("old.txt"), dir.join("new.txt")).unwrap();
-    let c2 = repo.commit("rename");
+    let c2 = repo.commit_id("rename");
 
     let stdout = repo.run_ok(&repo.commit_diff_command(3, &c2));
     assert_commit_diff_preamble(repo, &stdout, "rename");
@@ -434,16 +434,26 @@ impl Repo {
         }
     }
 
-    fn commit(&self, message: &str) -> String {
+    fn commit(&self, message: &str) {
         match self.kind {
             Kind::Git => {
                 self.ok("git", &["add", "-A"]);
                 self.ok("git", &["commit", "-q", "-m", message]);
-                let hash = self.ok("git", &["rev-parse", "HEAD"]);
-                hash.trim().to_owned()
             }
             Kind::Sl => self.inner.sl_commit(message),
             Kind::SlOnGit => self.inner.sl_commit(message),
+        }
+    }
+
+    fn commit_id(&self, message: &str) -> String {
+        match self.kind {
+            Kind::Git => {
+                self.commit(message);
+                let hash = self.ok("git", &["rev-parse", "HEAD"]);
+                hash.trim().to_owned()
+            }
+            Kind::Sl => self.inner.sl_commit_id(message),
+            Kind::SlOnGit => self.inner.sl_commit_id(message),
         }
     }
 
