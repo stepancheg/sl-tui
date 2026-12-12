@@ -2,10 +2,10 @@ use std::cmp;
 use std::io;
 use std::io::Write;
 
-use crate::diff::DiffOutput;
-use crate::diff::FileHeaderSpan;
-use crate::diff::FileKey;
-use crate::diff::file_header_index;
+use crate::diff::model::DiffOutput;
+use crate::diff::view::FileHeaderSpan;
+use crate::diff::view::FileKey;
+use crate::diff::view::file_header_index;
 use crate::render::bar::StatusBar;
 use crate::render::bar::compose_screen;
 use crate::render::frame::Frame;
@@ -1237,6 +1237,9 @@ mod tests {
     use std::cmp;
     use std::num::NonZeroU16;
 
+    use crate::diff::parse::parse_diff;
+    use crate::diff::preamble::CommitPreamble;
+    use crate::diff::stat::file_list_lines;
     use crate::render::bar::StatusBar;
     use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
     use crate::render::lines_with_wrapped_row_count::line_visual_row_count;
@@ -1634,12 +1637,11 @@ diff --git a/foo b/foo
 -a
 +b
 ";
-        let output = crate::diff::parse_diff(input);
+        let output = parse_diff(input);
         let files = output.files();
         let width = Width(40);
-        let empty_commit = crate::diff::CommitPreamble::empty();
-        let lines =
-            crate::diff::file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &empty_commit);
+        let empty_commit = CommitPreamble::empty();
+        let lines = file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &empty_commit);
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 10));
         let mut prev = crate::render::frame_renderer::FrameRenderer::new();
         renderer.set_lines(lines);
@@ -1651,8 +1653,7 @@ diff --git a/foo b/foo
         renderer.draw_with(&mut buf, &mut prev, bar, &[]).unwrap();
         assert_eq!(false, buf.is_empty());
         buf.clear();
-        let again =
-            crate::diff::file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &empty_commit);
+        let again = file_list_lines(&files, &[], 0, TerminalBg::Dark, width, &empty_commit);
         renderer.set_lines(again);
         renderer.draw_with(&mut buf, &mut prev, bar, &[]).unwrap();
         assert_eq!(true, buf.is_empty());
@@ -1859,7 +1860,7 @@ diff --git a/foo b/foo
         let size = size(u32::from(width), u32::from(height));
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
         let mut prev = crate::render::frame_renderer::FrameRenderer::new();
-        renderer.set_diff(crate::diff::parse_diff(input));
+        renderer.set_diff(parse_diff(input));
         for _ in 0..scroll_downs {
             renderer.scroll_down();
         }
@@ -1879,7 +1880,7 @@ diff --git a/foo b/foo
         let mut input = String::from("commit subject\n");
         input.push_str(&context_file_diff("foo", 8));
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 8));
-        renderer.set_diff(crate::diff::parse_diff(input.as_bytes()));
+        renderer.set_diff(parse_diff(input.as_bytes()));
         assert_eq!(
             "commit subject",
             renderer.lines()[renderer.top_line_index()].plain_text()
@@ -1904,7 +1905,7 @@ diff --git a/foo b/foo
         input.push_str("diff --git a/mode b/mode\nold mode 100644\nnew mode 100755\n");
         input.push_str(&context_file_diff("foo", 8));
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 8));
-        renderer.set_diff(crate::diff::parse_diff(input.as_bytes()));
+        renderer.set_diff(parse_diff(input.as_bytes()));
         renderer.scroll_down();
         assert_eq!(
             "mode",
@@ -2011,7 +2012,7 @@ diff --git a/foo b/foo
         let mut first = context_file_diff("aaa", 10);
         first.push_str(&context_file_diff("bbb", 10));
         first.push_str(&context_file_diff("ccc", 10));
-        renderer.set_diff(crate::diff::parse_diff(first.as_bytes()));
+        renderer.set_diff(parse_diff(first.as_bytes()));
         renderer.scroll_to_file(2);
         // Move onto a body line inside ccc, not the @@ header.
         renderer.scroll_down();
@@ -2022,7 +2023,7 @@ diff --git a/foo b/foo
 
         let mut second = context_file_diff("bbb", 10);
         second.push_str(&context_file_diff("ccc", 10));
-        renderer.set_diff(crate::diff::parse_diff(second.as_bytes()));
+        renderer.set_diff(parse_diff(second.as_bytes()));
         assert_eq!(Some(1), renderer.current_file_index());
         assert_eq!(
             before,
@@ -2036,7 +2037,7 @@ diff --git a/foo b/foo
         let mut first = context_file_diff("aaa", 10);
         first.push_str(&context_file_diff("bbb", 10));
         first.push_str(&context_file_diff("ccc", 10));
-        renderer.set_diff(crate::diff::parse_diff(first.as_bytes()));
+        renderer.set_diff(parse_diff(first.as_bytes()));
         renderer.scroll_to_file(1);
         renderer.scroll_down();
         renderer.scroll_down();
@@ -2045,7 +2046,7 @@ diff --git a/foo b/foo
         // bbb is gone. The slot it occupied is now ccc; land on ccc's header.
         let mut second = context_file_diff("aaa", 10);
         second.push_str(&context_file_diff("ccc", 10));
-        renderer.set_diff(crate::diff::parse_diff(second.as_bytes()));
+        renderer.set_diff(parse_diff(second.as_bytes()));
         assert_eq!(Some(1), renderer.current_file_index());
         assert_eq!(
             "ccc",
@@ -2085,7 +2086,7 @@ diff --git a/foo b/foo
         input.push_str(&context_file_diff("bar", 20));
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 8));
         let mut prev = crate::render::frame_renderer::FrameRenderer::new();
-        renderer.set_diff(crate::diff::parse_diff(input.as_bytes()));
+        renderer.set_diff(parse_diff(input.as_bytes()));
         renderer.scroll_bottom();
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
@@ -2109,7 +2110,7 @@ diff --git a/foo b/foo
         text.push_str(" last\n");
         let mut renderer = Renderer::new(TerminalBg::Dark, size(40, 8));
         let mut prev = crate::render::frame_renderer::FrameRenderer::new();
-        renderer.set_diff(crate::diff::parse_diff(text.as_bytes()));
+        renderer.set_diff(parse_diff(text.as_bytes()));
         renderer.scroll_bottom();
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();

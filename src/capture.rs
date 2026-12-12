@@ -16,8 +16,8 @@ use tokio::net::unix::pipe;
 use tokio::process::Child;
 use tokio::sync::mpsc::Sender;
 
-use crate::diff::DiffOutput;
-use crate::diff::parse_diff;
+use crate::diff::model::DiffOutput;
+use crate::diff::parse::parse_diff;
 use crate::repo::repo::DiffTool;
 use crate::repo::repo::command_for_tool;
 use crate::repo::repo::commit_header_command_for_tool;
@@ -594,8 +594,8 @@ mod tests {
     use crate::capture::capture_command_output_interruptible;
     use crate::capture::drain_nonblocking;
     use crate::capture::prepend_rev_prev_header;
-    use crate::diff::commit_description_lines;
-    use crate::diff::parse_diff;
+    use crate::diff::parse::parse_diff;
+    use crate::diff::preamble::commit_description_lines;
     use crate::repo::repo::DiffTool;
 
     async fn capture_command_output(command: &[String]) -> anyhow::Result<Vec<u8>> {

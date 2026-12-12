@@ -30,8 +30,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
-    use crate::diff::HunkLineKind;
-    use crate::diff::parse_diff;
+    use crate::diff::model::HunkLineKind;
+    use crate::diff::parse::parse_diff;
     use crate::repo::pr_diff::github_pr_diff_command;
     use crate::repo::pr_diff::origin_pr_diff_command;
 

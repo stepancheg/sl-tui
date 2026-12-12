@@ -26,9 +26,10 @@ use crate::command::CommandWidget;
 use crate::command::DiffTarget;
 use crate::command::UNKNOWN_COMMAND_PREFIX;
 use crate::command::parse_command;
-use crate::diff::CommitPreamble;
-use crate::diff::DiffOutput;
-use crate::diff::file_list_lines;
+use crate::diff::model::DiffOutput;
+use crate::diff::model::file_header_text;
+use crate::diff::preamble::CommitPreamble;
+use crate::diff::stat::file_list_lines;
 use crate::help::help_lines;
 use crate::render::bar::StatusBar;
 use crate::render::frame::Frame;
@@ -2022,7 +2023,7 @@ fn untracked_status_note(count: usize) -> Option<String> {
 fn stat_list_labels(output: &DiffOutput) -> Vec<String> {
     let mut labels = Vec::new();
     for file in output.files() {
-        labels.push(format!("f:{}", crate::diff::file_header_text(file)));
+        labels.push(format!("f:{}", file_header_text(file)));
     }
     for path in output.untracked() {
         labels.push(format!("u:{path}"));

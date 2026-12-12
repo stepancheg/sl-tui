@@ -1,10 +1,10 @@
 use std::fs;
 use std::path::Path;
 
-use crate::diff::DiffOutput;
-use crate::diff::FileDiff;
-use crate::diff::HunkLineKind;
-use crate::diff::parse_diff;
+use crate::diff::model::DiffOutput;
+use crate::diff::model::FileDiff;
+use crate::diff::model::HunkLineKind;
+use crate::diff::parse::parse_diff;
 use crate::repo::git::git_commit_diff_command;
 use crate::repo::git::git_diff_command;
 use crate::repo::git::git_untracked_command;
