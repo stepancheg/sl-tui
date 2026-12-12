@@ -43,7 +43,7 @@ fn push_color_sgr(s: &mut String, color: TerminalColor, foreground: bool) {
 }
 
 /// SGR style for a span.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Style {
     /// `None` means the terminal default.
     pub(crate) fg: Option<TerminalColor>,
@@ -92,16 +92,10 @@ impl Style {
         s
     }
 
-    pub(crate) fn plain() -> Style {
+    pub(crate) fn fg(color: TerminalColor) -> Style {
         Style {
-            fg: None,
-            bg: None,
-            bold: false,
-            dim: false,
-            italic: false,
-            underline: false,
-            reverse: false,
-            strikethrough: false,
+            fg: Some(color),
+            ..Style::default()
         }
     }
 
@@ -110,7 +104,7 @@ impl Style {
         while let Some((&p, rest)) = params.split_first() {
             params = rest;
             match p {
-                0 => *self = Style::plain(),
+                0 => *self = Style::default(),
                 1 => self.bold = true,
                 2 => self.dim = true,
                 3 => self.italic = true,
@@ -231,16 +225,16 @@ mod tests {
 
     #[test]
     fn test_zero_resets() {
-        let mut style = Style::plain();
+        let mut style = Style::default();
         style.bold = true;
         style.fg = Some(TerminalColor::Red);
         style.apply_sgr_to_style(&[0]);
-        assert_eq!(Style::plain(), style);
+        assert_eq!(Style::default(), style);
     }
 
     #[test]
     fn test_bold_and_fg() {
-        let mut style = Style::plain();
+        let mut style = Style::default();
         style.apply_sgr_to_style(&[1, 31]);
         assert_eq!(true, style.bold);
         assert_eq!(Some(TerminalColor::Red), style.fg);
@@ -248,28 +242,28 @@ mod tests {
 
     #[test]
     fn test_reset_code() {
-        let mut style = Style::plain();
+        let mut style = Style::default();
         style.apply_sgr_to_style(&[1, 31, 0]);
-        assert_eq!(Style::plain(), style);
+        assert_eq!(Style::default(), style);
     }
 
     #[test]
     fn test_ansi256_fg() {
-        let mut style = Style::plain();
+        let mut style = Style::default();
         style.apply_sgr_to_style(&[38, 5, 196]);
         assert_eq!(Some(TerminalColor::Ansi256(196)), style.fg);
     }
 
     #[test]
     fn test_rgb_fg() {
-        let mut style = Style::plain();
+        let mut style = Style::default();
         style.apply_sgr_to_style(&[38, 2, 1, 2, 3]);
         assert_eq!(Some(TerminalColor::Rgb(1, 2, 3)), style.fg);
     }
 
     #[test]
     fn test_bright_bg() {
-        let mut style = Style::plain();
+        let mut style = Style::default();
         style.apply_sgr_to_style(&[101]);
         assert_eq!(Some(TerminalColor::BrightRed), style.bg);
     }

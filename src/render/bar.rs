@@ -174,7 +174,7 @@ fn bottom_bar_row(terminal_bg: TerminalBg, width: Width, left: &str, right: &str
         cols += Width(1);
     }
     text.push_str(&right);
-    let mut style = Style::plain();
+    let mut style = Style::default();
     style.bg = Some(row_highlight(terminal_bg));
     let mut spans = Vec::new();
     spans.push(Span {

@@ -127,7 +127,7 @@ fn completion_item_row(
     terminal_bg: TerminalBg,
     width: Width,
 ) -> FrameRow {
-    let mut prefix_style = Style::plain();
+    let mut prefix_style = Style::default();
     let mut name_style = diff_file_header_style();
     let mut desc_style = diff_note_style();
     if selected {
@@ -168,7 +168,7 @@ fn completion_item_row(
 }
 
 fn flag_help_row(flag: FlagHelp, max_flag: u32, width: Width) -> FrameRow {
-    let prefix_style = Style::plain();
+    let prefix_style = Style::default();
     let flag_style = diff_file_header_style();
     let desc_style = diff_note_style();
 

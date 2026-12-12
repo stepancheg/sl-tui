@@ -34,7 +34,7 @@ impl<'a> Parser<'a> {
     fn new(input: &'a str) -> Parser<'a> {
         Parser {
             rem_input: input,
-            style: Style::plain(),
+            style: Style::default(),
         }
     }
 
@@ -305,7 +305,7 @@ mod tests {
         let lines = parse_command_output(b"hello");
         assert_eq!(vec!["hello".to_owned()], plain(&lines));
         assert_eq!(1, lines[0].spans.len());
-        assert_eq!(Style::plain(), lines[0].spans[0].style);
+        assert_eq!(Style::default(), lines[0].spans[0].style);
     }
 
     #[test]
@@ -352,10 +352,10 @@ mod tests {
         let lines = parse_command_output(b"a\x1b[31mred\x1b[0m b");
         assert_eq!(vec!["ared b".to_owned()], plain(&lines));
         assert_eq!(3, lines[0].spans.len());
-        assert_eq!(Style::plain(), lines[0].spans[0].style);
+        assert_eq!(Style::default(), lines[0].spans[0].style);
         assert_eq!(Some(TerminalColor::Red), lines[0].spans[1].style.fg);
         assert_eq!("red", span_text(&lines[0].spans[1]));
-        assert_eq!(Style::plain(), lines[0].spans[2].style);
+        assert_eq!(Style::default(), lines[0].spans[2].style);
         assert_eq!(" b", span_text(&lines[0].spans[2]));
     }
 

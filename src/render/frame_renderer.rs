@@ -197,11 +197,11 @@ fn write_wrap_group(
     };
     if last.fill_eol {
         out.write_all(b"\x1b[K")?;
-        if last_style != Some(Style::plain()) {
+        if last_style != Some(Style::default()) {
             out.write_all(b"\x1b[0m")?;
         }
     } else {
-        if last_style != Some(Style::plain()) {
+        if last_style != Some(Style::default()) {
             out.write_all(b"\x1b[0m")?;
         }
         if erase_eol && last.width() < terminal_width {
@@ -256,7 +256,7 @@ mod tests {
     fn plain_row(text: &str) -> FrameRow {
         let mut spans = Vec::new();
         if !text.is_empty() {
-            spans.push(styled_span(Style::plain(), text));
+            spans.push(styled_span(Style::default(), text));
         }
         FrameRow {
             spans,
@@ -463,7 +463,7 @@ mod tests {
         let mut renderer = FrameRenderer::new();
         let mut parser = vt_parser(3, 10);
 
-        let mut bg_style = Style::plain();
+        let mut bg_style = Style::default();
         bg_style.bg = Some(TerminalColor::Ansi256(8));
         let mut row0 = FrameRow {
             spans: vec![styled_span(bg_style, "sel")],
@@ -544,7 +544,7 @@ mod tests {
         let mut renderer = FrameRenderer::new();
         let mut parser = vt_parser(2, 10);
 
-        let mut blue_bg = Style::plain();
+        let mut blue_bg = Style::default();
         blue_bg.bg = Some(TerminalColor::Blue);
         render_into(
             &mut renderer,
@@ -854,7 +854,7 @@ mod tests {
         let mut renderer = FrameRenderer::new();
         let mut parser = vt_parser(2, 10);
 
-        let mut selected = Style::plain();
+        let mut selected = Style::default();
         selected.bg = Some(TerminalColor::Ansi256(8));
         render_into(
             &mut renderer,
@@ -936,7 +936,7 @@ mod tests {
         let mut parser = vt_parser(2, 10);
 
         let wide_row = FrameRow {
-            spans: vec![styled_span(Style::plain(), "宽宽宽宽宽")],
+            spans: vec![styled_span(Style::default(), "宽宽宽宽宽")],
             wraps_to_next: false,
             fill_eol: false,
         };

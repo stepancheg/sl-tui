@@ -1,17 +1,24 @@
 use crate::diff::model::DiffOutput;
 use crate::diff::model::FileDiff;
 use crate::diff::model::Hunk;
+use crate::diff::model::HunkLine;
 use crate::diff::model::HunkLineKind;
 use crate::diff::model::Segment;
 use crate::diff::model::file_header_text;
+use crate::diff::word::WordSegment;
+use crate::diff::word::word_diff;
 use crate::terminal::line::Line;
 use crate::terminal::parse::parse_command_output;
 use crate::terminal::style::Style;
 use crate::terminal::width::Width;
+use crate::theme::diff_delete_changed_style;
 use crate::theme::diff_delete_style;
+use crate::theme::diff_delete_unchanged_style;
 use crate::theme::diff_file_header_style;
 use crate::theme::diff_hunk_header_style;
+use crate::theme::diff_insert_changed_style;
 use crate::theme::diff_insert_style;
+use crate::theme::diff_insert_unchanged_style;
 use crate::theme::diff_note_style;
 
 /// Line range of a file header in the projected view. `start..end` are
@@ -137,25 +144,114 @@ fn push_file_body(file: &FileDiff, lines: &mut Vec<Line>) {
             &expand_tabs(&hunk_header_text(hunk)),
             diff_hunk_header_style(),
         ));
-        for line in &hunk.lines {
-            let (text, style) = match line.kind {
-                HunkLineKind::Context => (
-                    expand_tabs(&format!(" {text}", text = line.text)),
-                    Style::plain(),
-                ),
-                HunkLineKind::Delete => (
-                    expand_tabs(&format!("-{text}", text = line.text)),
-                    diff_delete_style(),
-                ),
-                HunkLineKind::Insert => (
-                    expand_tabs(&format!("+{text}", text = line.text)),
-                    diff_insert_style(),
-                ),
-                HunkLineKind::Note => (expand_tabs(&line.text), diff_note_style()),
-            };
-            lines.push(Line::from_styled(&text, style));
+        let mut i = 0;
+        while i < hunk.lines.len() {
+            match hunk.lines[i].kind {
+                HunkLineKind::Context => {
+                    let text = expand_tabs(&format!(" {text}", text = hunk.lines[i].text));
+                    lines.push(Line::from_styled(&text, Style::default()));
+                    i += 1;
+                }
+                HunkLineKind::Note => {
+                    let text = expand_tabs(&hunk.lines[i].text);
+                    lines.push(Line::from_styled(&text, diff_note_style()));
+                    i += 1;
+                }
+                HunkLineKind::Delete | HunkLineKind::Insert => {
+                    let del_start = i;
+                    while i < hunk.lines.len() && hunk.lines[i].kind == HunkLineKind::Delete {
+                        i += 1;
+                    }
+                    let del_end = i;
+                    let ins_start = i;
+                    while i < hunk.lines.len() && hunk.lines[i].kind == HunkLineKind::Insert {
+                        i += 1;
+                    }
+                    let ins_end = i;
+                    push_change_block(
+                        &hunk.lines[del_start..del_end],
+                        &hunk.lines[ins_start..ins_end],
+                        lines,
+                    );
+                }
+            }
         }
     }
+}
+
+fn push_change_block(deleted: &[HunkLine], inserted: &[HunkLine], lines: &mut Vec<Line>) {
+    let del_texts: Vec<&str> = deleted.iter().map(|line| line.text.as_str()).collect();
+    let ins_texts: Vec<&str> = inserted.iter().map(|line| line.text.as_str()).collect();
+
+    if let Some(wd) = word_diff(&del_texts, &ins_texts) {
+        let del_prefix = diff_delete_style();
+        let del_changed = diff_delete_changed_style();
+        let del_unchanged = diff_delete_unchanged_style();
+        for segments in &wd.deleted {
+            lines.push(build_word_diff_line(
+                "-",
+                del_prefix,
+                segments,
+                del_changed,
+                del_unchanged,
+            ));
+        }
+
+        let ins_prefix = diff_insert_style();
+        let ins_changed = diff_insert_changed_style();
+        let ins_unchanged = diff_insert_unchanged_style();
+        for segments in &wd.inserted {
+            lines.push(build_word_diff_line(
+                "+",
+                ins_prefix,
+                segments,
+                ins_changed,
+                ins_unchanged,
+            ));
+        }
+        return;
+    }
+
+    let del_style = diff_delete_style();
+    for line in deleted {
+        let text = expand_tabs(&format!("-{text}", text = line.text));
+        lines.push(Line::from_styled(&text, del_style));
+    }
+    let ins_style = diff_insert_style();
+    for line in inserted {
+        let text = expand_tabs(&format!("+{text}", text = line.text));
+        lines.push(Line::from_styled(&text, ins_style));
+    }
+}
+
+fn build_word_diff_line(
+    prefix: &str,
+    prefix_style: Style,
+    segments: &[WordSegment<'_>],
+    changed_style: Style,
+    unchanged_style: Style,
+) -> Line {
+    let mut line = Line::new();
+    let mut col = 0u32;
+    let mut buf = String::new();
+    let mut cur_style = prefix_style;
+
+    expand_tabs_into(prefix, &mut col, &mut buf);
+    for seg in segments {
+        let style = if seg.changed {
+            changed_style
+        } else {
+            unchanged_style
+        };
+        if style != cur_style {
+            line.push_styled(&buf, cur_style);
+            buf.clear();
+            cur_style = style;
+        }
+        expand_tabs_into(seg.text, &mut col, &mut buf);
+    }
+    line.push_styled(&buf, cur_style);
+    line
 }
 
 fn hunk_is_notes_only(hunk: &Hunk) -> bool {
@@ -187,21 +283,25 @@ fn hunk_header_text(hunk: &Hunk) -> String {
     s
 }
 
-fn expand_tabs(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut col = 0u32;
+fn expand_tabs_into(s: &str, col: &mut u32, out: &mut String) {
     for c in s.chars() {
         if c == '\t' {
-            let spaces = 8 - (col % 8);
+            let spaces = 8 - (*col % 8);
             for _ in 0..spaces {
                 out.push(' ');
             }
-            col = col.saturating_add(spaces);
+            *col = col.saturating_add(spaces);
             continue;
         }
         out.push(c);
-        col = col.saturating_add(Width::of_char(c).0);
+        *col = col.saturating_add(Width::of_char(c).0);
     }
+}
+
+fn expand_tabs(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut col = 0u32;
+    expand_tabs_into(s, &mut col, &mut out);
     out
 }
 
@@ -211,6 +311,21 @@ mod tests {
     use crate::diff::view::DiffView;
     use crate::diff::view::FileHeaderSpan;
     use crate::diff::view::file_header_index;
+    use crate::terminal::line::Line;
+    use crate::terminal::style::Style;
+    use crate::theme::diff_delete_changed_style;
+    use crate::theme::diff_delete_style;
+    use crate::theme::diff_delete_unchanged_style;
+    use crate::theme::diff_insert_changed_style;
+    use crate::theme::diff_insert_style;
+    use crate::theme::diff_insert_unchanged_style;
+
+    fn spans_of(line: &Line) -> Vec<(&str, Style)> {
+        line.spans
+            .iter()
+            .map(|span| (span.content.as_ref().as_str(), span.style))
+            .collect()
+    }
 
     #[test]
     fn test_view_header_is_path_and_hunk_is_prefixed() {
@@ -267,5 +382,82 @@ rename to new
         assert_eq!(Some(0), file_header_index(&headers, 9));
         assert_eq!(Some(1), file_header_index(&headers, 10));
         assert_eq!(Some(1), file_header_index(&headers, 40));
+    }
+
+    #[test]
+    fn test_view_word_diff_highlights_changed_and_unchanged_words() {
+        let input = b"\
+diff --git a/foo b/foo
+--- a/foo
++++ b/foo
+@@ -1 +1 @@
+-this is the first line
++that is the first paragraph
+";
+        let view = DiffView::from_output(&parse_diff(input));
+        assert_eq!(
+            vec![
+                ("-", diff_delete_style()),
+                ("this", diff_delete_changed_style()),
+                (" is the first ", diff_delete_unchanged_style()),
+                ("line", diff_delete_changed_style()),
+            ],
+            spans_of(&view.lines[2])
+        );
+        assert_eq!(
+            vec![
+                ("+that", diff_insert_changed_style()),
+                (" is the first ", diff_insert_unchanged_style()),
+                ("paragraph", diff_insert_changed_style()),
+            ],
+            spans_of(&view.lines[3])
+        );
+    }
+
+    #[test]
+    fn test_view_pure_delete_and_pure_insert_use_base_styles() {
+        let input = b"\
+diff --git a/foo b/foo
+--- a/foo
++++ b/foo
+@@ -1,3 +1,3 @@
+-only deleted
+ ctx
++only inserted
+";
+        let view = DiffView::from_output(&parse_diff(input));
+        assert_eq!(
+            vec![("-only deleted", diff_delete_style())],
+            spans_of(&view.lines[2])
+        );
+        assert_eq!(
+            vec![("+only inserted", diff_insert_style())],
+            spans_of(&view.lines[4])
+        );
+    }
+
+    #[test]
+    fn test_view_word_diff_expands_tabs_across_spans() {
+        let input = b"\
+diff --git a/foo b/foo
+--- a/foo
++++ b/foo
+@@ -1 +1 @@
+-\tthis one with one tab
++\tthis one with two tab
+";
+        let view = DiffView::from_output(&parse_diff(input));
+        // '-' occupies column 0, so the leading tab expands to 7 spaces to reach column 8.
+        assert_eq!("-       this one with one tab", view.lines[2].plain_text());
+        assert_eq!("+       this one with two tab", view.lines[3].plain_text());
+        assert_eq!(
+            vec![
+                ("-", diff_delete_style()),
+                ("       this one with ", diff_delete_unchanged_style()),
+                ("one", diff_delete_changed_style()),
+                (" tab", diff_delete_unchanged_style()),
+            ],
+            spans_of(&view.lines[2])
+        );
     }
 }

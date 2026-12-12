@@ -136,7 +136,7 @@ mod tests {
     use crate::terminal::width::Width;
 
     fn plain_line(text: &str) -> Line {
-        Line::from_styled(text, Style::plain())
+        Line::from_styled(text, Style::default())
     }
 
     #[test]

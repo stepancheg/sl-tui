@@ -11,32 +11,63 @@ const NVIM_LIGHT_GREY1: TerminalColor = TerminalColor::Rgb(0xee, 0xf1, 0xf8);
 /// Neovim `NvimDarkGrey1`.
 pub(crate) const NVIM_DARK_GREY1: TerminalColor = TerminalColor::Rgb(0x07, 0x08, 0x0d);
 
+// Diff and diffstat styles follow Sapling's default 256-color scheme
+// (`eden/scm/sapling/color.py`).
+
+/// Sapling `diff.diffline` (`bold`).
 pub(crate) fn diff_file_header_style() -> Style {
-    let mut style = Style::plain();
+    let mut style = Style::default();
     style.bold = true;
     style
 }
 
+/// Sapling `diff.hunk` (`magenta`).
 pub(crate) fn diff_hunk_header_style() -> Style {
-    let mut style = Style::plain();
-    style.fg = Some(TerminalColor::Magenta);
-    style
+    Style::fg(TerminalColor::Magenta)
 }
 
+/// Sapling `diff.inserted` (`color40`): `+` prefix and pure-insert blocks.
 pub(crate) fn diff_insert_style() -> Style {
-    let mut style = Style::plain();
-    style.fg = Some(TerminalColor::Green);
-    style
+    Style::fg(TerminalColor::Ansi256(40))
 }
 
+/// Sapling `diff.inserted.changed` (`color40`): changed words on inserted lines.
+pub(crate) fn diff_insert_changed_style() -> Style {
+    Style::fg(TerminalColor::Ansi256(40))
+}
+
+/// Sapling `diff.inserted.unchanged` (`color28`): unchanged words on inserted lines.
+pub(crate) fn diff_insert_unchanged_style() -> Style {
+    Style::fg(TerminalColor::Ansi256(28))
+}
+
+/// Sapling `diff.deleted` (`color160`): `-` prefix and pure-delete blocks.
 pub(crate) fn diff_delete_style() -> Style {
-    let mut style = Style::plain();
-    style.fg = Some(TerminalColor::Red);
-    style
+    Style::fg(TerminalColor::Ansi256(160))
+}
+
+/// Sapling `diff.deleted.changed` (`color196`): changed words on deleted lines.
+pub(crate) fn diff_delete_changed_style() -> Style {
+    Style::fg(TerminalColor::Ansi256(196))
+}
+
+/// Sapling `diff.deleted.unchanged` (`color124`): unchanged words on deleted lines.
+pub(crate) fn diff_delete_unchanged_style() -> Style {
+    Style::fg(TerminalColor::Ansi256(124))
+}
+
+/// Sapling `diffstat.inserted` (`green`).
+pub(crate) fn diffstat_insert_style() -> Style {
+    Style::fg(TerminalColor::Green)
+}
+
+/// Sapling `diffstat.deleted` (`red`).
+pub(crate) fn diffstat_delete_style() -> Style {
+    Style::fg(TerminalColor::Red)
 }
 
 pub(crate) fn diff_note_style() -> Style {
-    let mut style = Style::plain();
+    let mut style = Style::default();
     style.dim = true;
     style
 }
@@ -89,7 +120,7 @@ mod tests {
 
     #[test]
     fn test_search_highlight_is_two_yellow_shades() {
-        let plain = Style::plain();
+        let plain = Style::default();
         let dark_other = search_highlight(plain, TerminalBg::Dark, false);
         let dark_current = search_highlight(plain, TerminalBg::Dark, true);
         assert_eq!(Some(NVIM_DARK_YELLOW), dark_other.bg);

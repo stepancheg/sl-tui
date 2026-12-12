@@ -11,10 +11,10 @@ use crate::terminal::bg::TerminalBg;
 use crate::terminal::line::Line;
 use crate::terminal::style::Style;
 use crate::terminal::width::Width;
-use crate::theme::diff_delete_style;
 use crate::theme::diff_file_header_style;
-use crate::theme::diff_insert_style;
 use crate::theme::diff_note_style;
+use crate::theme::diffstat_delete_style;
+use crate::theme::diffstat_insert_style;
 use crate::theme::row_highlight;
 
 const MIN_STAT_GRAPH_WIDTH: usize = 10;
@@ -34,21 +34,21 @@ pub(crate) fn file_list_lines(
 ) -> Vec<Line> {
     let mut lines = Vec::new();
     for text in &commit.header {
-        lines.push(Line::from_styled(text, Style::plain()));
+        lines.push(Line::from_styled(text, Style::default()));
     }
     if !commit.header.is_empty() && !commit.description.is_empty() {
-        lines.push(Line::from_styled("", Style::plain()));
+        lines.push(Line::from_styled("", Style::default()));
     }
     for (i, text) in commit.description.iter().enumerate() {
         let style = if i == 0 {
             diff_file_header_style()
         } else {
-            Style::plain()
+            Style::default()
         };
         lines.push(Line::from_styled(text, style));
     }
     if !commit.is_empty() {
-        lines.push(Line::from_styled("", Style::plain()));
+        lines.push(Line::from_styled("", Style::default()));
     }
     if files.is_empty() {
         if untracked.is_empty() {
@@ -108,9 +108,9 @@ pub(crate) fn file_list_lines(
     for (i, file) in files.iter().enumerate() {
         let selected_row = i == selected;
         let mut name_style = diff_file_header_style();
-        let mut plain_style = Style::plain();
-        let mut ins_style = diff_insert_style();
-        let mut del_style = diff_delete_style();
+        let mut plain_style = Style::default();
+        let mut ins_style = diffstat_insert_style();
+        let mut del_style = diffstat_delete_style();
         if selected_row {
             let bg = Some(row_highlight(terminal_bg));
             name_style.bg = bg;
@@ -188,7 +188,7 @@ fn push_untracked_list_row(
         .saturating_add(pipe_w)
         .saturating_add(UNTRACKED_TAG_WIDTH);
     let mut name_style = diff_file_header_style();
-    let mut plain_style = Style::plain();
+    let mut plain_style = Style::default();
     let mut tag_style = diff_note_style();
     if selected_row {
         let bg = Some(row_highlight(terminal_bg));

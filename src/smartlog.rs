@@ -89,7 +89,7 @@ pub(crate) fn render_lines(
                 line.push_styled(&row.graph, phase_style);
                 line.push_styled(&short_node(&c.node.0), phase_style);
                 let age = format_age(c.date_unix, now_unix);
-                let mut meta = Style::plain();
+                let mut meta = Style::default();
                 meta.dim = true;
                 apply_row_bg(&mut meta, selected_row, terminal_bg);
                 if !age.is_empty() {
@@ -100,8 +100,7 @@ pub(crate) fn render_lines(
                     line.push_styled("  ", meta);
                     line.push_styled(&c.author, meta);
                 }
-                let mut book = Style::plain();
-                book.fg = Some(TerminalColor::Cyan);
+                let mut book = Style::fg(TerminalColor::Cyan);
                 apply_row_bg(&mut book, selected_row, terminal_bg);
                 for name in &c.bookmarks {
                     line.push_styled("  ", book);
@@ -139,10 +138,10 @@ pub(crate) fn render_lines(
                 };
                 let text_col = UnicodeWidthStr::width(row_header_graph(view, c, row).as_str());
                 let padded = pad_graph(&row.graph, text_col);
-                let mut graph_style = Style::plain();
+                let mut graph_style = Style::default();
                 apply_row_bg(&mut graph_style, selected_row, terminal_bg);
                 line.push_styled(&padded, graph_style);
-                let mut desc_style = Style::plain();
+                let mut desc_style = Style::default();
                 if c.current {
                     desc_style.bold = true;
                 }
@@ -150,7 +149,7 @@ pub(crate) fn render_lines(
                 line.push_styled(&c.desc, desc_style);
             }
             SmartlogRowKind::Edge => {
-                let mut graph_style = Style::plain();
+                let mut graph_style = Style::default();
                 apply_row_bg(&mut graph_style, selected_row, terminal_bg);
                 line.push_styled(&row.graph, graph_style);
             }
@@ -162,7 +161,7 @@ pub(crate) fn render_lines(
             let cols = usize::try_from(width.0).unwrap_or(0);
             let used = usize::try_from(line.width().0).unwrap_or(0);
             if used < cols {
-                let mut pad_style = Style::plain();
+                let mut pad_style = Style::default();
                 apply_row_bg(&mut pad_style, true, terminal_bg);
                 line.push_styled(&" ".repeat(cols - used), pad_style);
             }
@@ -182,8 +181,7 @@ fn push_pr_status(
     selected_row: bool,
     terminal_bg: TerminalBg,
 ) {
-    let mut review_style = Style::plain();
-    review_style.fg = Some(review_color(status.review));
+    let mut review_style = Style::fg(review_color(status.review));
     review_style.bold = review_is_bold(status.review);
     apply_row_bg(&mut review_style, selected_row, terminal_bg);
     let mut link_style = review_style;
@@ -200,8 +198,7 @@ fn push_pr_status(
     line.push_styled(" ", review_style);
     line.push_styled(status.review_text(), review_style);
     if let Some(glyph) = status.check_glyph() {
-        let mut signal = Style::plain();
-        signal.fg = Some(check_color(status.check));
+        let mut signal = Style::fg(check_color(status.check));
         apply_row_bg(&mut signal, selected_row, terminal_bg);
         line.push_styled(" ", signal);
         line.push_styled(glyph, signal);
@@ -335,8 +332,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 fn phase_style(commit: &SmartlogCommit, selected: bool, terminal_bg: TerminalBg) -> Style {
-    let mut style = Style::plain();
-    style.fg = Some(match commit.phase.as_str() {
+    let mut style = Style::fg(match commit.phase.as_str() {
         "public" => TerminalColor::Green,
         "secret" => TerminalColor::Magenta,
         _ => TerminalColor::Yellow,
@@ -349,7 +345,7 @@ fn phase_style(commit: &SmartlogCommit, selected: bool, terminal_bg: TerminalBg)
 }
 
 fn plain_row_style(selected: bool, terminal_bg: TerminalBg) -> Style {
-    let mut style = Style::plain();
+    let mut style = Style::default();
     apply_row_bg(&mut style, selected, terminal_bg);
     style
 }
