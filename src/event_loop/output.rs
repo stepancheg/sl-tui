@@ -1,4 +1,3 @@
-use std::io;
 use std::mem;
 
 use crossterm::event::KeyCode;
@@ -34,11 +33,7 @@ impl EventLoop {
         self.search.resume_from_history(entries);
     }
 
-    pub(crate) fn on_dash_key(
-        &mut self,
-        key: KeyEvent,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<KeyResult> {
+    pub(crate) fn on_dash_key(&mut self, key: KeyEvent) -> KeyResult {
         self.mode = Mode::Output;
         let option = match key.code {
             KeyCode::Char('i') if !key.modifiers.contains(KeyModifiers::CONTROL) => Some(false),
@@ -63,43 +58,31 @@ impl EventLoop {
                 .case_mode()
                 .status(self.search.match_label(self.renderer.lines()).as_deref());
             self.output_status = Some(status);
-            self.draw(out)?;
-            return Ok(KeyResult::Continue);
+            return KeyResult::Continue;
         }
         // Unknown option or cancel: drop the `-` prompt.
         self.output_status = self.search.match_label(self.renderer.lines());
-        self.draw(out)?;
-        Ok(KeyResult::Continue)
+        KeyResult::Continue
     }
 
-    pub(crate) fn on_prompt_key(
-        &mut self,
-        key: KeyEvent,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<()> {
+    pub(crate) fn on_prompt_key(&mut self, key: KeyEvent) {
         let mut prompt = match mem::replace(&mut self.mode, Mode::Output) {
             Mode::Prompt(prompt) => prompt,
             other => {
                 self.mode = other;
-                return Ok(());
+                return;
             }
         };
         match prompt.on_key(&key, self.history.entries()) {
-            PromptOutcome::Editing => {
+            PromptOutcome::Editing | PromptOutcome::Ignore => {
                 self.mode = Mode::Prompt(prompt);
-                self.draw(out)?;
             }
             PromptOutcome::Redraw => {
                 self.mode = Mode::Prompt(prompt);
                 self.frames.invalidate();
-                self.draw(out)?;
-            }
-            PromptOutcome::Ignore => {
-                self.mode = Mode::Prompt(prompt);
             }
             PromptOutcome::Cancel => {
                 self.output_status = self.search.match_label(self.renderer.lines());
-                self.draw(out)?;
             }
             PromptOutcome::Submit => {
                 let forward = prompt.forward();
@@ -118,24 +101,17 @@ impl EventLoop {
                     }
                 }
                 let outcome = submit_prompt(&mut self.renderer, &mut self.search, forward, query);
-                self.show_search_outcome(outcome, out)?;
+                self.show_search_outcome(outcome);
             }
         }
-        Ok(())
     }
 
-    fn begin_mark(&mut self, op: MarkOp, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+    fn begin_mark(&mut self, op: MarkOp) -> KeyResult {
         self.mode = Mode::Mark(op);
-        self.draw(out)?;
-        Ok(KeyResult::Continue)
+        KeyResult::Continue
     }
 
-    pub(crate) fn on_mark_key(
-        &mut self,
-        key: KeyEvent,
-        op: MarkOp,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<KeyResult> {
+    pub(crate) fn on_mark_key(&mut self, key: KeyEvent, op: MarkOp) -> KeyResult {
         self.mode = Mode::Output;
         let name = match key.code {
             KeyCode::Char(c)
@@ -146,83 +122,71 @@ impl EventLoop {
             }
             _ => {
                 self.output_status = self.search.match_label(self.renderer.lines());
-                self.draw(out)?;
-                return Ok(KeyResult::Continue);
+                return KeyResult::Continue;
             }
         };
         match op {
             MarkOp::Set => {
                 self.marks.rows.insert(name, self.renderer.top_pos());
                 self.output_status = self.search.match_label(self.renderer.lines());
-                self.draw(out)?;
             }
             MarkOp::Goto => {
                 let Some(pos) = self.marks.rows.get(&name).copied() else {
                     self.output_status = Some(NOT_SET.to_owned());
-                    self.draw(out)?;
-                    return Ok(KeyResult::Continue);
+                    return KeyResult::Continue;
                 };
                 self.search.clear_match();
                 self.search.apply_highlight(&mut self.renderer);
                 self.output_status = None;
                 self.renderer.scroll_to_pos(pos);
-                self.draw(out)?;
             }
         }
-        Ok(KeyResult::Continue)
+        KeyResult::Continue
     }
 
-    pub(crate) async fn on_output_key(
-        &mut self,
-        key: KeyEvent,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<KeyResult> {
+    pub(crate) async fn on_output_key(&mut self, key: KeyEvent) -> KeyResult {
         let Some(action) = key_action(&key) else {
-            return Ok(KeyResult::Continue);
+            return KeyResult::Continue;
         };
         match action {
             KeyAction::Dash => {
                 self.mode = Mode::Dash;
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
             KeyAction::DismissMessage => {
                 let Some(status) = self.output_status.as_deref() else {
-                    return Ok(KeyResult::Continue);
+                    return KeyResult::Continue;
                 };
                 if !is_dismissable_status(status) {
-                    return Ok(KeyResult::Continue);
+                    return KeyResult::Continue;
                 }
                 self.output_status = self.search.match_label(self.renderer.lines());
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
-            KeyAction::Quit => Ok(KeyResult::Quit),
-            KeyAction::Help => self.open_help(HelpBack::Output, out),
-            KeyAction::Command => self.begin_command(CommandBack::Output, out),
-            KeyAction::Refresh => Ok(KeyResult::Refresh),
-            KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action, out),
-            KeyAction::FileList => self.open_file_list(out),
-            KeyAction::Smartlog => self.open_smartlog(out).await,
+            KeyAction::Quit => KeyResult::Quit,
+            KeyAction::Help => self.open_help(HelpBack::Output),
+            KeyAction::Command => self.begin_command(CommandBack::Output),
+            KeyAction::Refresh => KeyResult::Refresh,
+            KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action),
+            KeyAction::FileList => self.open_file_list(),
+            KeyAction::Smartlog => self.open_smartlog().await,
             KeyAction::SearchForward | KeyAction::SearchBackward => {
                 let forward = matches!(action, KeyAction::SearchForward);
                 self.mode = Mode::Prompt(Prompt::search(forward));
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
-            KeyAction::SetMark => self.begin_mark(MarkOp::Set, out),
-            KeyAction::GotoMark => self.begin_mark(MarkOp::Goto, out),
+            KeyAction::SetMark => self.begin_mark(MarkOp::Set),
+            KeyAction::GotoMark => self.begin_mark(MarkOp::Goto),
             KeyAction::SearchNext | KeyAction::SearchPrev => {
                 let reverse = matches!(action, KeyAction::SearchPrev);
                 self.resume_search_pattern();
                 let outcome = search_next(&mut self.renderer, &mut self.search, reverse);
-                self.show_search_outcome(outcome, out)?;
-                Ok(KeyResult::Continue)
+                self.show_search_outcome(outcome);
+                KeyResult::Continue
             }
             KeyAction::Redraw => {
                 self.frames.invalidate();
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
             action @ (KeyAction::ScrollDown
             | KeyAction::ScrollUp
@@ -238,17 +202,12 @@ impl EventLoop {
                 self.search.apply_highlight(&mut self.renderer);
                 self.output_status = None;
                 apply_scroll_action(&mut self.renderer, action);
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
         }
     }
 
-    fn show_search_outcome(
-        &mut self,
-        outcome: SearchOutcome,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<()> {
+    fn show_search_outcome(&mut self, outcome: SearchOutcome) {
         self.output_status = match outcome {
             SearchOutcome::Found => self.search.match_label(self.renderer.lines()),
             SearchOutcome::NotFound => match self.search.match_label(self.renderer.lines()) {
@@ -263,7 +222,5 @@ impl EventLoop {
             SearchOutcome::NoPattern => Some(NO_PREVIOUS_SEARCH.to_owned()),
             SearchOutcome::InvalidPattern => Some(INVALID_PATTERN.to_owned()),
         };
-        self.draw(out)?;
-        Ok(())
     }
 }

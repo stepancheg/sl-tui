@@ -1,4 +1,5 @@
 mod command;
+mod event;
 pub(crate) mod event_loop;
 mod files;
 mod help;

@@ -1,5 +1,3 @@
-use std::io;
-
 use crossterm::event::KeyEvent;
 
 use crate::event_loop::event_loop::EventLoop;
@@ -14,22 +12,17 @@ use crate::event_loop::mode::Mode;
 use crate::help::help_lines;
 
 impl EventLoop {
-    pub(crate) fn open_help(
-        &mut self,
-        back: HelpBack,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<KeyResult> {
+    pub(crate) fn open_help(&mut self, back: HelpBack) -> KeyResult {
         self.mode = Mode::Help { back };
         self.help_renderer.set_lines(help_lines());
         self.help_renderer.scroll_top();
-        self.draw(out)?;
-        Ok(KeyResult::Continue)
+        KeyResult::Continue
     }
 
     /// Leave help for the view it was opened from. The stat page and
-    /// help share `help_renderer`, so returning to the list must paint
-    /// over the help text.
-    fn close_help(&mut self, out: &mut io::Stdout) -> anyhow::Result<()> {
+    /// help share `help_renderer`, so returning to the list must
+    /// restore its lines over the help text.
+    fn close_help(&mut self) {
         let back = match self.mode {
             Mode::Help { back } => back,
             _ => HelpBack::Output,
@@ -37,50 +30,44 @@ impl EventLoop {
         match back {
             HelpBack::Files => {
                 self.mode = Mode::Files;
-                self.paint_file_list(true, out)?;
+                self.sync_file_list(true);
             }
             HelpBack::Smartlog => {
                 self.mode = Mode::Smartlog;
-                self.paint_smartlog(true, out)?;
+                self.sync_smartlog(true);
             }
             HelpBack::Output => {
                 self.mode = Mode::Output;
-                self.draw(out)?;
             }
         }
-        Ok(())
     }
 
-    pub(crate) fn on_help_key(
-        &mut self,
-        key: KeyEvent,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<KeyResult> {
+    pub(crate) fn on_help_key(&mut self, key: KeyEvent) -> KeyResult {
         let Some(action) = key_action(&key) else {
-            return Ok(KeyResult::Continue);
+            return KeyResult::Continue;
         };
         match action {
             KeyAction::Quit | KeyAction::Help => {
-                self.close_help(out)?;
-                Ok(KeyResult::Continue)
+                self.close_help();
+                KeyResult::Continue
             }
             KeyAction::Command => {
                 let back = match self.mode {
                     Mode::Help { back } => back,
                     _ => HelpBack::Output,
                 };
-                self.begin_command(CommandBack::Help(back), out)
+                self.begin_command(CommandBack::Help(back))
             }
             KeyAction::DismissMessage => {
                 let Some(status) = self.output_status.as_deref() else {
-                    return Ok(KeyResult::Continue);
+                    return KeyResult::Continue;
                 };
                 if is_dismissable_status(status) {
                     self.output_status = self.search.match_label(self.renderer.lines());
                 }
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
-            KeyAction::Refresh => Ok(KeyResult::Refresh),
+            KeyAction::Refresh => KeyResult::Refresh,
             KeyAction::ContextLess | KeyAction::ContextMore => {
                 let back = match self.mode {
                     Mode::Help { back } => back,
@@ -89,34 +76,33 @@ impl EventLoop {
                 match back {
                     HelpBack::Files => {
                         self.mode = Mode::Files;
-                        let result = self.change_context(action, out)?;
-                        self.paint_file_list(true, out)?;
-                        Ok(result)
+                        let result = self.change_context(action);
+                        self.sync_file_list(true);
+                        result
                     }
                     HelpBack::Smartlog => {
                         self.mode = Mode::Smartlog;
-                        let result = self.change_context(action, out)?;
-                        self.paint_smartlog(true, out)?;
-                        Ok(result)
+                        let result = self.change_context(action);
+                        self.sync_smartlog(true);
+                        result
                     }
                     HelpBack::Output => {
                         self.mode = Mode::Output;
-                        self.change_context(action, out)
+                        self.change_context(action)
                     }
                 }
             }
-            KeyAction::FileList | KeyAction::Smartlog => Ok(KeyResult::Continue),
-            KeyAction::Dash => Ok(KeyResult::Continue),
+            KeyAction::FileList | KeyAction::Smartlog => KeyResult::Continue,
+            KeyAction::Dash => KeyResult::Continue,
             KeyAction::SearchForward
             | KeyAction::SearchBackward
             | KeyAction::SearchNext
             | KeyAction::SearchPrev
             | KeyAction::SetMark
-            | KeyAction::GotoMark => Ok(KeyResult::Continue),
+            | KeyAction::GotoMark => KeyResult::Continue,
             KeyAction::Redraw => {
                 self.frames.invalidate();
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
             action @ (KeyAction::ScrollDown
             | KeyAction::ScrollUp
@@ -127,8 +113,7 @@ impl EventLoop {
             | KeyAction::ScrollPageDown
             | KeyAction::ScrollPageUp) => {
                 apply_scroll_action(&mut self.help_renderer, action);
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
         }
     }

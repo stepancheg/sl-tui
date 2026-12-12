@@ -1,5 +1,4 @@
 use std::cmp;
-use std::io;
 
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -39,7 +38,7 @@ enum FileListNav {
 }
 
 impl EventLoop {
-    pub(crate) fn open_file_list(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+    pub(crate) fn open_file_list(&mut self) -> KeyResult {
         let n = self.output.files().len();
         self.file_list_index = match self.renderer.current_file_index() {
             Some(i) if i < n => i,
@@ -47,24 +46,23 @@ impl EventLoop {
         };
         self.mode = Mode::Files;
         // Show the commit description (when present) from the top.
-        // paint keeps the selected file on screen.
+        // sync keeps the selected file on screen.
         self.help_renderer.scroll_top();
-        self.paint_file_list(true, out)?;
-        Ok(KeyResult::Continue)
+        self.sync_file_list(true);
+        KeyResult::Continue
     }
 
-    fn close_file_list(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+    fn close_file_list(&mut self) -> KeyResult {
         self.mode = Mode::Output;
-        self.draw(out)?;
-        Ok(KeyResult::Continue)
+        KeyResult::Continue
     }
 
-    fn open_selected_file(&mut self, out: &mut io::Stdout) -> anyhow::Result<KeyResult> {
+    fn open_selected_file(&mut self) -> KeyResult {
         let n_files = self.output.files().len();
         // Untracked rows have no diff to open; stay on the stat page.
         if self.file_list_index >= n_files {
             if self.file_list_index < self.output.stat_row_count() {
-                return Ok(KeyResult::Continue);
+                return KeyResult::Continue;
             }
         }
         if n_files > 0 {
@@ -75,8 +73,7 @@ impl EventLoop {
             self.output_status = None;
         }
         self.mode = Mode::Output;
-        self.draw(out)?;
-        Ok(KeyResult::Continue)
+        KeyResult::Continue
     }
 
     /// Commit header and message for the stat page, in `-c` / show-commit
@@ -101,19 +98,15 @@ impl EventLoop {
         row > self.help_renderer.bottom_line_index()
     }
 
-    /// Build the stat page and paint it.
+    /// Rebuild the stat page lines for `help_renderer`.
     ///
-    /// `force` must be set when the diff (or another view) was just
-    /// written to the screen: the help renderer's cache can still match
-    /// this list, and a non-forced draw would leave that other view up.
-    /// A refresh of an unchanged list does not write anything, so the
-    /// terminal text selection is kept.
-    pub(crate) fn paint_file_list(
-        &mut self,
-        force: bool,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<()> {
-        self.paint_file_list_with_scroll(force, FileListScroll::EnsureSelected, out)
+    /// `force_scroll` is set when entering the stat page from another
+    /// view so the selected row is scrolled into view even if the
+    /// rendered lines did not change. On a background refresh of an
+    /// unchanged list, `force_scroll` is false so the scroll position
+    /// is left alone.
+    pub(crate) fn sync_file_list(&mut self, force_scroll: bool) {
+        self.sync_file_list_with_scroll(force_scroll, FileListScroll::EnsureSelected);
     }
 
     pub(crate) fn file_list_hint(&self) -> &'static str {
@@ -125,12 +118,7 @@ impl EventLoop {
         }
     }
 
-    fn paint_file_list_with_scroll(
-        &mut self,
-        force: bool,
-        scroll: FileListScroll,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<()> {
+    fn sync_file_list_with_scroll(&mut self, force_scroll: bool, scroll: FileListScroll) {
         let files = self.output.files();
         let untracked = self.output.untracked();
         let n = files.len().saturating_add(untracked.len());
@@ -153,7 +141,7 @@ impl EventLoop {
             self.help_renderer.set_lines(lines);
         }
         match scroll {
-            FileListScroll::EnsureSelected if force || !same_lines => {
+            FileListScroll::EnsureSelected if force_scroll || !same_lines => {
                 let row = preamble.row_count().saturating_add(self.file_list_index);
                 self.help_renderer.ensure_line_visible(row);
             }
@@ -165,8 +153,6 @@ impl EventLoop {
                 self.help_renderer.scroll_bottom();
             }
         }
-        self.draw(out)?;
-        Ok(())
     }
 
     pub(crate) fn retain_file_list_selection(&mut self, output: &DiffOutput) {
@@ -186,11 +172,7 @@ impl EventLoop {
         }
     }
 
-    fn apply_file_list_nav(
-        &mut self,
-        nav: FileListNav,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<()> {
+    fn apply_file_list_nav(&mut self, nav: FileListNav) {
         match nav {
             FileListNav::Select { index, scroll } => {
                 let n = self.output.stat_row_count();
@@ -199,78 +181,63 @@ impl EventLoop {
                 } else {
                     self.file_list_index = cmp::min(index, n - 1);
                 }
-                self.paint_file_list_with_scroll(false, scroll, out)
+                self.sync_file_list_with_scroll(false, scroll);
             }
             FileListNav::ScrollViewUp => {
                 self.help_renderer.scroll_up();
-                self.draw(out)?;
-                Ok(())
             }
             FileListNav::ScrollViewDown => {
                 self.help_renderer.scroll_down();
-                self.draw(out)?;
-                Ok(())
             }
             FileListNav::ScrollViewPageUp => {
                 self.help_renderer.scroll_page_up();
-                self.draw(out)?;
-                Ok(())
             }
             FileListNav::ScrollViewPageDown => {
                 self.help_renderer.scroll_page_down();
-                self.draw(out)?;
-                Ok(())
             }
         }
     }
 
-    pub(crate) async fn on_files_key(
-        &mut self,
-        key: KeyEvent,
-        out: &mut io::Stdout,
-    ) -> anyhow::Result<KeyResult> {
+    pub(crate) async fn on_files_key(&mut self, key: KeyEvent) -> KeyResult {
         if key.kind != KeyEventKind::Press {
-            return Ok(KeyResult::Continue);
+            return KeyResult::Continue;
         }
         // Enter opens the file. key_action maps Enter to ScrollDown, so
         // handle it before that table.
         if key.code == KeyCode::Enter {
-            return self.open_selected_file(out);
+            return self.open_selected_file();
         }
         let Some(action) = key_action(&key) else {
-            return Ok(KeyResult::Continue);
+            return KeyResult::Continue;
         };
         let n = self.output.stat_row_count();
         let page = list_page_size(self.size);
         let selected_below = self.file_list_selected_below_viewport();
         if let Some(nav) = file_list_nav(action, self.file_list_index, n, page, selected_below) {
-            self.apply_file_list_nav(nav, out)?;
-            return Ok(KeyResult::Continue);
+            self.apply_file_list_nav(nav);
+            return KeyResult::Continue;
         }
         match action {
-            KeyAction::Quit => Ok(KeyResult::Quit),
-            KeyAction::FileList => self.open_selected_file(out),
-            KeyAction::DismissMessage => self.close_file_list(out),
-            KeyAction::Help => self.open_help(HelpBack::Files, out),
-            KeyAction::Command => self.begin_command(CommandBack::Files, out),
-            KeyAction::Refresh => Ok(KeyResult::Refresh),
-            KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action, out),
+            KeyAction::Quit => KeyResult::Quit,
+            KeyAction::FileList => self.open_selected_file(),
+            KeyAction::DismissMessage => self.close_file_list(),
+            KeyAction::Help => self.open_help(HelpBack::Files),
+            KeyAction::Command => self.begin_command(CommandBack::Files),
+            KeyAction::Refresh => KeyResult::Refresh,
+            KeyAction::ContextLess | KeyAction::ContextMore => self.change_context(action),
             KeyAction::Redraw => {
                 self.frames.invalidate();
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
             KeyAction::ScrollViewDown => {
                 self.help_renderer.scroll_down();
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
             KeyAction::ScrollViewUp => {
                 self.help_renderer.scroll_up();
-                self.draw(out)?;
-                Ok(KeyResult::Continue)
+                KeyResult::Continue
             }
-            KeyAction::Smartlog => self.open_smartlog(out).await,
+            KeyAction::Smartlog => self.open_smartlog().await,
             KeyAction::ScrollDown
             | KeyAction::ScrollUp
             | KeyAction::ScrollTop
@@ -283,7 +250,7 @@ impl EventLoop {
             | KeyAction::SearchNext
             | KeyAction::SearchPrev
             | KeyAction::SetMark
-            | KeyAction::GotoMark => Ok(KeyResult::Continue),
+            | KeyAction::GotoMark => KeyResult::Continue,
         }
     }
 }

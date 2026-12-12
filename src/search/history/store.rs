@@ -14,13 +14,17 @@ pub(crate) struct History {
 }
 
 impl History {
+    pub(crate) fn in_memory() -> History {
+        History {
+            entries: Vec::new(),
+            file: None,
+        }
+    }
+
     pub(crate) async fn load_from_home() -> History {
         match history_path() {
             Some(path) => History::load(path).await,
-            None => History {
-                entries: Vec::new(),
-                file: None,
-            },
+            None => History::in_memory(),
         }
     }
 

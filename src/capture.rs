@@ -148,7 +148,7 @@ enum CachedUntracked {
 }
 
 /// What the capture loop should run.
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CaptureSpec {
     /// Working-copy diff (optional `rev`). Polled on an interval.
     /// Untracked files are listed with each snapshot.
