@@ -3,12 +3,13 @@ use std::cmp;
 use crate::render::cursor::FrameCursor;
 use crate::render::frame::Frame;
 use crate::render::frame::FrameRow;
+use crate::terminal::bg::TerminalBg;
 use crate::terminal::size::Size;
 use crate::terminal::span::Span;
 use crate::terminal::style::Style;
 use crate::terminal::terminal_str::string::TerminalString;
 use crate::terminal::width::Width;
-use crate::terminal_bg::TerminalBg;
+use crate::theme::row_highlight;
 
 /// Caller-supplied content for the bottom bar. The pager fills in the
 /// viewport ruler (`Top` / `Bot` / `NN%`) on the right.
@@ -174,7 +175,7 @@ fn bottom_bar_row(terminal_bg: TerminalBg, width: Width, left: &str, right: &str
     }
     text.push_str(&right);
     let mut style = Style::plain();
-    style.bg = Some(terminal_bg.row_highlight());
+    style.bg = Some(row_highlight(terminal_bg));
     let mut spans = Vec::new();
     spans.push(Span {
         style,

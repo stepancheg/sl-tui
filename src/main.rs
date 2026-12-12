@@ -10,7 +10,6 @@ mod repo;
 mod search;
 mod smartlog;
 mod terminal;
-mod terminal_bg;
 mod theme;
 mod util;
 
@@ -36,11 +35,11 @@ use crate::repo::repo::MAX_CONTEXT;
 use crate::repo::repo::diff_tool;
 use crate::repo::sl::smartlog_actor::SmartlogActor;
 use crate::search::history::store::History;
+use crate::terminal::bg::query_terminal_bg;
 use crate::terminal::guard::TerminalGuard;
 use crate::terminal::guard::restore_terminal;
 use crate::terminal::key_reader::KeyReader;
 use crate::terminal::size::terminal_size;
-use crate::terminal_bg::query_terminal_bg;
 use crate::util::notify_pair::NotifyTx;
 
 fn install_panic_hook() {

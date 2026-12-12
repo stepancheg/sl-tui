@@ -1,5 +1,8 @@
-//! Generic terminal code only. App-specific styles and behavior live elsewhere.
+//! Generic terminal library: ANSI/SGR parsing, styled text, width calculation,
+//! terminal size, background detection, raw-mode guard, and key reading.
+//! App-specific styles, themes, and UI behavior live outside `terminal`.
 
+pub(crate) mod bg;
 pub(crate) mod color;
 pub(crate) mod esc;
 pub(crate) mod guard;

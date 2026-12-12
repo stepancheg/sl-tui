@@ -89,10 +89,10 @@ mod tests {
     use crate::help::help_lines;
     use crate::render::frame_renderer::FrameRenderer;
     use crate::render::renderer::Renderer;
+    use crate::terminal::bg::TerminalBg;
     use crate::terminal::height::Height;
     use crate::terminal::size::Size;
     use crate::terminal::width::Width;
-    use crate::terminal_bg::TerminalBg;
 
     fn vt_parser(rows: u16, cols: u16) -> vt100::Parser {
         vt100::Parser::new(

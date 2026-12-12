@@ -3,14 +3,15 @@ use std::cmp;
 use crate::command::spec::CommandSpec;
 use crate::command::spec::FlagHelp;
 use crate::render::frame::FrameRow;
+use crate::terminal::bg::TerminalBg;
 use crate::terminal::span::Span;
 use crate::terminal::style::Style;
 use crate::terminal::terminal_str::str::TerminalStr;
 use crate::terminal::terminal_str::string::TerminalString;
 use crate::terminal::width::Width;
-use crate::terminal_bg::TerminalBg;
 use crate::theme::diff_file_header_style;
 use crate::theme::diff_note_style;
+use crate::theme::row_highlight;
 
 pub(crate) fn completion_list_rows(
     matches: &[CommandSpec],
@@ -130,7 +131,7 @@ fn completion_item_row(
     let mut name_style = diff_file_header_style();
     let mut desc_style = diff_note_style();
     if selected {
-        let bg = Some(terminal_bg.row_highlight());
+        let bg = Some(row_highlight(terminal_bg));
         prefix_style.bg = bg;
         name_style.bg = bg;
         desc_style.bg = bg;

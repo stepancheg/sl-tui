@@ -214,12 +214,12 @@ mod tests {
     use crate::search::find::search_next;
     use crate::search::find::submit_prompt;
     use crate::search::state::Search;
+    use crate::terminal::bg::TerminalBg;
     use crate::terminal::color::TerminalColor;
     use crate::terminal::height::Height;
     use crate::terminal::parse::parse_command_output;
     use crate::terminal::size::Size;
     use crate::terminal::width::Width;
-    use crate::terminal_bg::TerminalBg;
     use crate::theme::NVIM_LIGHT_YELLOW;
 
     fn vt_parser(rows: u16, cols: u16) -> vt100::Parser {

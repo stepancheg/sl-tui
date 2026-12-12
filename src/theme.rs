@@ -1,6 +1,6 @@
+use crate::terminal::bg::TerminalBg;
 use crate::terminal::color::TerminalColor;
 use crate::terminal::style::Style;
-use crate::terminal_bg::TerminalBg;
 
 /// Neovim `NvimLightYellow`.
 pub(crate) const NVIM_LIGHT_YELLOW: TerminalColor = TerminalColor::Rgb(0xfc, 0xe0, 0x94);
@@ -41,6 +41,15 @@ pub(crate) fn diff_note_style() -> Style {
     style
 }
 
+/// Background for a selected row and the status bar: grey on a light
+/// terminal, dark grey on a dark one (256-color 7 and 8).
+pub(crate) fn row_highlight(terminal_bg: TerminalBg) -> TerminalColor {
+    match terminal_bg {
+        TerminalBg::Light => TerminalColor::Ansi256(7),
+        TerminalBg::Dark => TerminalColor::Ansi256(8),
+    }
+}
+
 /// Neovim Search / CurSearch: two yellow shades. The current hit uses the
 /// shade that contrasts with the terminal background.
 pub(crate) fn search_highlight(base: Style, terminal_bg: TerminalBg, current: bool) -> Style {
@@ -64,11 +73,19 @@ pub(crate) fn search_highlight(base: Style, terminal_bg: TerminalBg, current: bo
 
 #[cfg(test)]
 mod tests {
+    use crate::terminal::bg::TerminalBg;
+    use crate::terminal::color::TerminalColor;
     use crate::terminal::style::Style;
-    use crate::terminal_bg::TerminalBg;
     use crate::theme::NVIM_DARK_YELLOW;
     use crate::theme::NVIM_LIGHT_YELLOW;
+    use crate::theme::row_highlight;
     use crate::theme::search_highlight;
+
+    #[test]
+    fn test_row_highlight_follows_terminal_bg() {
+        assert_eq!(TerminalColor::Ansi256(7), row_highlight(TerminalBg::Light));
+        assert_eq!(TerminalColor::Ansi256(8), row_highlight(TerminalBg::Dark));
+    }
 
     #[test]
     fn test_search_highlight_is_two_yellow_shades() {

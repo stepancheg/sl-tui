@@ -10,11 +10,12 @@ use crate::repo::sl::smartlog::SmartlogCommit;
 use crate::repo::sl::smartlog::SmartlogRow;
 use crate::repo::sl::smartlog::SmartlogRowKind;
 use crate::repo::sl::smartlog::SmartlogView;
+use crate::terminal::bg::TerminalBg;
 use crate::terminal::color::TerminalColor;
 use crate::terminal::line::Line;
 use crate::terminal::style::Style;
 use crate::terminal::width::Width;
-use crate::terminal_bg::TerminalBg;
+use crate::theme::row_highlight;
 use crate::util::time::ts_secs::TimestampsSecs;
 
 /// Selected smartlog commit: full node digest and its index in the
@@ -355,7 +356,7 @@ fn plain_row_style(selected: bool, terminal_bg: TerminalBg) -> Style {
 
 fn apply_row_bg(style: &mut Style, selected: bool, terminal_bg: TerminalBg) {
     if selected {
-        style.bg = Some(terminal_bg.row_highlight());
+        style.bg = Some(row_highlight(terminal_bg));
     }
 }
 
@@ -410,8 +411,8 @@ mod tests {
     use crate::smartlog::commit_row_range;
     use crate::smartlog::format_age;
     use crate::smartlog::render_lines;
+    use crate::terminal::bg::TerminalBg;
     use crate::terminal::width::Width;
-    use crate::terminal_bg::TerminalBg;
     use crate::util::time::ts_secs::TimestampsSecs;
 
     #[test]

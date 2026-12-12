@@ -24,10 +24,10 @@ use crate::render::wrap::visual_row_offset_for_byte;
 use crate::render::wrap::visual_rows_in_range;
 use crate::render::wrap::wrapped_row_of_pos;
 use crate::render::wrapped_row::WrappedRow;
+use crate::terminal::bg::TerminalBg;
 use crate::terminal::line::Line;
 use crate::terminal::line::compile_search;
 use crate::terminal::size::Size;
-use crate::terminal_bg::TerminalBg;
 
 /// Place in the original `\n`-separated lines, before wrapping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -900,12 +900,12 @@ mod tests {
     use crate::diff::stat::file_list_lines;
     use crate::render::bar::StatusBar;
     use crate::render::renderer::Renderer;
+    use crate::terminal::bg::TerminalBg;
     use crate::terminal::color::TerminalColor;
     use crate::terminal::height::Height;
     use crate::terminal::parse::parse_command_output;
     use crate::terminal::size::Size;
     use crate::terminal::width::Width;
-    use crate::terminal_bg::TerminalBg;
     use crate::theme::NVIM_DARK_GREY1;
     use crate::theme::NVIM_DARK_YELLOW;
     use crate::theme::NVIM_LIGHT_YELLOW;

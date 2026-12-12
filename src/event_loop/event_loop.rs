@@ -43,13 +43,13 @@ use crate::search::history::store::History;
 use crate::search::state::Search;
 use crate::search::state::status_after_output;
 use crate::smartlog::SmartlogSelection;
+use crate::terminal::bg::TerminalBg;
 use crate::terminal::guard::run_in_main_screen;
 use crate::terminal::height::Height;
 use crate::terminal::key_reader::KeyReader;
 use crate::terminal::size::Size;
 use crate::terminal::size::terminal_size;
 use crate::terminal::width::Width;
-use crate::terminal_bg::TerminalBg;
 use crate::util::mark::Marks;
 use crate::util::notify_pair::NotifyTx;
 
@@ -537,10 +537,10 @@ mod tests {
     use crate::event_loop::mode::Mode;
     use crate::repo::repo::DiffTool;
     use crate::search::history::store::History;
+    use crate::terminal::bg::TerminalBg;
     use crate::terminal::height::Height;
     use crate::terminal::size::Size;
     use crate::terminal::width::Width;
-    use crate::terminal_bg::TerminalBg;
     use crate::util::notify_pair::NotifyTx;
 
     struct Harness {

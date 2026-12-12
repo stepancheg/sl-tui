@@ -297,11 +297,11 @@ mod tests {
     use crate::render::renderer::Renderer;
     use crate::search::prompt::Prompt;
     use crate::search::prompt::PromptOutcome;
+    use crate::terminal::bg::TerminalBg;
     use crate::terminal::height::Height;
     use crate::terminal::parse::parse_command_output;
     use crate::terminal::size::Size;
     use crate::terminal::width::Width;
-    use crate::terminal_bg::TerminalBg;
 
     fn vt_parser(rows: u16, cols: u16) -> vt100::Parser {
         vt100::Parser::new(

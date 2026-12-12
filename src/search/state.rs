@@ -255,11 +255,11 @@ mod tests {
     use crate::search::state::CaseMode;
     use crate::search::state::Search;
     use crate::search::state::status_after_output;
+    use crate::terminal::bg::TerminalBg;
     use crate::terminal::height::Height;
     use crate::terminal::parse::parse_command_output;
     use crate::terminal::size::Size;
     use crate::terminal::width::Width;
-    use crate::terminal_bg::TerminalBg;
 
     fn size(width: u32, height: u32) -> Size {
         Size {

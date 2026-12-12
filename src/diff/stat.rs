@@ -7,14 +7,15 @@ use crate::diff::model::FileDiff;
 use crate::diff::model::HunkLineKind;
 use crate::diff::model::file_header_text;
 use crate::diff::preamble::CommitPreamble;
+use crate::terminal::bg::TerminalBg;
 use crate::terminal::line::Line;
 use crate::terminal::style::Style;
 use crate::terminal::width::Width;
-use crate::terminal_bg::TerminalBg;
 use crate::theme::diff_delete_style;
 use crate::theme::diff_file_header_style;
 use crate::theme::diff_insert_style;
 use crate::theme::diff_note_style;
+use crate::theme::row_highlight;
 
 const MIN_STAT_GRAPH_WIDTH: usize = 10;
 const UNTRACKED_TAG: &str = "untracked";
@@ -111,7 +112,7 @@ pub(crate) fn file_list_lines(
         let mut ins_style = diff_insert_style();
         let mut del_style = diff_delete_style();
         if selected_row {
-            let bg = Some(terminal_bg.row_highlight());
+            let bg = Some(row_highlight(terminal_bg));
             name_style.bg = bg;
             plain_style.bg = bg;
             ins_style.bg = bg;
@@ -190,7 +191,7 @@ fn push_untracked_list_row(
     let mut plain_style = Style::plain();
     let mut tag_style = diff_note_style();
     if selected_row {
-        let bg = Some(terminal_bg.row_highlight());
+        let bg = Some(row_highlight(terminal_bg));
         name_style.bg = bg;
         plain_style.bg = bg;
         tag_style.bg = bg;
@@ -312,9 +313,9 @@ mod tests {
     use crate::diff::parse::parse_diff;
     use crate::diff::preamble::CommitPreamble;
     use crate::diff::stat::file_list_lines;
+    use crate::terminal::bg::TerminalBg;
     use crate::terminal::color::TerminalColor;
     use crate::terminal::width::Width;
-    use crate::terminal_bg::TerminalBg;
 
     fn owned_lines(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| String::from(*line)).collect()

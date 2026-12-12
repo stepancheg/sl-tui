@@ -4,10 +4,10 @@ use crate::render::frame::FrameRow;
 use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
 use crate::render::renderer::LinePos;
 use crate::render::wrapped_row::WrappedRow;
+use crate::terminal::bg::TerminalBg;
 use crate::terminal::line::Line;
 use crate::terminal::span::Span;
 use crate::terminal::width::Width;
-use crate::terminal_bg::TerminalBg;
 use crate::theme::search_highlight;
 
 /// Active search highlight. `current` is the selected match's line and byte offset.
@@ -257,9 +257,9 @@ mod tests {
     use crate::render::wrap::line_visual_rows;
     use crate::render::wrap::visual_rows_in_range;
     use crate::render::wrapped_row::WrappedRow;
+    use crate::terminal::bg::TerminalBg;
     use crate::terminal::parse::parse_command_output;
     use crate::terminal::width::Width;
-    use crate::terminal_bg::TerminalBg;
 
     #[test]
     fn test_visual_row_count_matches_built_rows() {
