@@ -51,6 +51,9 @@ async fn run_writer(mut rx: UnboundedReceiver<String>, mut file: File, mut line_
         if file.write_all(buf.as_bytes()).await.is_err() {
             return;
         }
+        if file.flush().await.is_err() {
+            return;
+        }
         line_count += 1;
         if line_count > TRUNCATE_ABOVE {
             match truncate_file_to(&mut file, TRUNCATE_ABOVE, TRUNCATE_TO).await {
@@ -77,6 +80,7 @@ async fn truncate_file_to(file: &mut File, above: usize, keep: usize) -> io::Res
     file.set_len(0).await?;
     file.rewind().await?;
     file.write_all(out.as_bytes()).await?;
+    file.flush().await?;
     Ok(kept)
 }
 
@@ -124,6 +128,7 @@ mod tests {
         let mut file = open_append(&path).await.unwrap();
         assert_eq!(2, truncate_file_to(&mut file, 2, 2).await.unwrap());
         file.write_all(b"e\n").await.unwrap();
+        file.flush().await.unwrap();
         drop(file);
         assert_eq!("c\nd\ne\n", fs::read_to_string(&path).unwrap());
 
