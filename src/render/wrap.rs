@@ -1,8 +1,8 @@
 use std::cmp;
 
+use crate::render::anchor::LinePos;
 use crate::render::frame::FrameRow;
 use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
-use crate::render::renderer::LinePos;
 use crate::render::wrapped_row::WrappedRow;
 use crate::terminal::bg::TerminalBg;
 use crate::terminal::line::Line;
