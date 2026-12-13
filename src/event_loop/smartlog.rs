@@ -185,6 +185,26 @@ impl SmartlogState {
         }
     }
 
+    /// Forge detected for the current smartlog snapshot, if any.
+    pub(crate) fn forge(&self) -> Option<&Forge> {
+        self.view.as_ref()?.forge.as_ref()
+    }
+
+    /// Selected commit's PR number. `None` when no commit is selected;
+    /// `Some(None)` when the selected commit has no PR.
+    pub(crate) fn selected_commit_pr(&self) -> Option<Option<u64>> {
+        let view = self.view.as_ref()?;
+        let index = self.sel.as_ref()?.resolve(view)?;
+        let commit = view.commits.get(index)?;
+        Some(commit.github_pr)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_view_for_test(&mut self, view: SmartlogView, index: usize) {
+        self.sel = SmartlogSelection::at(&view, index);
+        self.view = Some(view);
+    }
+
     pub(crate) fn sync(&self, renderer: &mut Renderer, width: Width, force_scroll: bool) {
         self.sync_scroll(
             renderer,

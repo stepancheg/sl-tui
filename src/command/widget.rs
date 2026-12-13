@@ -292,13 +292,13 @@ mod tests {
     #[test]
     fn test_command_widget_completion_up_down_and_filter() {
         let mut widget = CommandWidget::new();
-        // Open `:`: all 9 commands match.
+        // Open `:`: all 10 commands match.
         let names = |w: &CommandWidget| -> Vec<&'static str> {
             w.matching_commands().into_iter().map(|c| c.name).collect()
         };
         assert_eq!(
             vec![
-                "addrm", "context", "diff", "goto", "help", "next", "prev", "show", "sl"
+                "addrm", "context", "diff", "goto", "help", "land", "next", "prev", "show", "sl"
             ],
             names(&widget)
         );
@@ -312,7 +312,7 @@ mod tests {
         assert_eq!(Some(0), widget.selected);
         assert_eq!(
             vec![
-                "addrm", "context", "diff", "goto", "help", "next", "prev", "show", "sl"
+                "addrm", "context", "diff", "goto", "help", "land", "next", "prev", "show", "sl"
             ],
             names(&widget)
         );
@@ -337,7 +337,7 @@ mod tests {
             widget.on_key(&press(KeyCode::Up, KeyModifiers::NONE))
         );
         assert_eq!(":", widget.status_label());
-        assert_eq!(Some(8), widget.selected);
+        assert_eq!(Some(9), widget.selected);
 
         // Enter populates the command line with the selected command, then a
         // second Enter submits it.
@@ -401,7 +401,7 @@ mod tests {
     fn test_command_widget_renders_completion_above_bar() {
         let size = Size {
             width: Width(51),
-            height: Height(13),
+            height: Height(14),
         };
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
         let mut frames = FrameRenderer::new();
@@ -409,7 +409,7 @@ mod tests {
         let mut widget = CommandWidget::new();
         widget.on_key(&press(KeyCode::Down, KeyModifiers::NONE));
         let label = widget.status_label();
-        let overlay = widget.completion_rows(TerminalBg::Dark, size.width, 12);
+        let overlay = widget.completion_rows(TerminalBg::Dark, size.width, 13);
 
         let mut buf = Vec::new();
         renderer
@@ -426,7 +426,7 @@ mod tests {
             .unwrap();
 
         let mut parser = Parser::new(
-            NonZeroU16::new(13).unwrap(),
+            NonZeroU16::new(14).unwrap(),
             NonZeroU16::new(51).unwrap(),
             0,
         );
@@ -445,16 +445,20 @@ mod tests {
         );
         assert_eq!("  goto     Run sl goto [rev]", row_text(&parser, 6, 51));
         assert_eq!("  help     Show help", row_text(&parser, 7, 51));
-        assert_eq!("  next     Run sl next", row_text(&parser, 8, 51));
-        assert_eq!("  prev     Run sl prev", row_text(&parser, 9, 51));
+        assert_eq!(
+            "  land     Land PR stack via origin pr merge [pr]",
+            row_text(&parser, 8, 51)
+        );
+        assert_eq!("  next     Run sl next", row_text(&parser, 9, 51));
+        assert_eq!("  prev     Run sl prev", row_text(&parser, 10, 51));
         assert_eq!(
             "  show     Show commit diff (--stat for stat)",
-            row_text(&parser, 10, 51)
+            row_text(&parser, 11, 51)
         );
-        assert_eq!("  sl       Open smartlog", row_text(&parser, 11, 51));
+        assert_eq!("  sl       Open smartlog", row_text(&parser, 12, 51));
         assert_eq!(
             ":                                               Bot",
-            row_text(&parser, 12, 51)
+            row_text(&parser, 13, 51)
         );
         assert_eq!(Color::Idx(8), parser.screen().cell(3, 0).unwrap().bgcolor());
         assert_eq!(
@@ -462,13 +466,13 @@ mod tests {
             parser.screen().cell(4, 0).unwrap().bgcolor()
         );
         assert_eq!(false, parser.screen().hide_cursor());
-        assert_eq!((12, 1), parser.screen().cursor_position());
+        assert_eq!((13, 1), parser.screen().cursor_position());
 
         // Filtering to `:he` shrinks the overlay and restores body lines.
         let mut filtered = CommandWidget::new();
         filtered.insert_pasted("he");
         let label = filtered.status_label();
-        let overlay = filtered.completion_rows(TerminalBg::Dark, size.width, 12);
+        let overlay = filtered.completion_rows(TerminalBg::Dark, size.width, 13);
         buf.clear();
         renderer
             .draw_with(
@@ -493,11 +497,12 @@ mod tests {
         assert_eq!("", row_text(&parser, 7, 51));
         assert_eq!("", row_text(&parser, 8, 51));
         assert_eq!("", row_text(&parser, 9, 51));
-        assert_eq!("-".repeat(51), row_text(&parser, 10, 51));
-        assert_eq!("  help  Show help", row_text(&parser, 11, 51));
+        assert_eq!("", row_text(&parser, 10, 51));
+        assert_eq!("-".repeat(51), row_text(&parser, 11, 51));
+        assert_eq!("  help  Show help", row_text(&parser, 12, 51));
         assert_eq!(
             ":he                                             Bot",
-            row_text(&parser, 12, 51)
+            row_text(&parser, 13, 51)
         );
     }
 
@@ -630,7 +635,7 @@ mod tests {
             PromptOutcome::Editing,
             widget.on_key(&press(KeyCode::Up, KeyModifiers::NONE))
         );
-        assert_eq!(Some(8), widget.selected);
+        assert_eq!(Some(9), widget.selected);
         assert_eq!(
             PromptOutcome::Editing,
             widget.on_key(&press(KeyCode::Tab, KeyModifiers::NONE))

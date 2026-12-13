@@ -36,6 +36,11 @@ const GOTO_FLAGS: &[FlagHelp] = &[FlagHelp {
     description: "Revision to go to (selected commit in smartlog)",
 }];
 
+const LAND_FLAGS: &[FlagHelp] = &[FlagHelp {
+    flag: "[pr]",
+    description: "PR number to land (selected commit in smartlog)",
+}];
+
 const SHOW_FLAGS: &[FlagHelp] = &[
     FlagHelp {
         flag: "[rev]",
@@ -72,6 +77,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "help",
         description: "Show help",
         flags: &[],
+    },
+    CommandSpec {
+        name: "land",
+        description: "Land PR stack via origin pr merge [pr]",
+        flags: LAND_FLAGS,
     },
     CommandSpec {
         name: "next",

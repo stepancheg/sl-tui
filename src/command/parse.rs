@@ -16,6 +16,7 @@ pub(crate) enum Command {
     Diff { target: DiffTarget, stat: bool },
     Goto(Option<String>),
     Help,
+    Land(Option<u64>),
     Prev,
     Next,
     Show { rev: Option<String>, stat: bool },
@@ -57,6 +58,10 @@ pub(crate) fn parse_command(input: &str) -> CommandParse {
             CommandParse::Command(Command::Goto(rev))
         }
         "help" if rest.is_empty() => CommandParse::Command(Command::Help),
+        "land" => match parse_land_command(rest) {
+            Ok(pr) => CommandParse::Command(Command::Land(pr)),
+            Err(err) => CommandParse::Error(err),
+        },
         "prev" if rest.is_empty() => CommandParse::Command(Command::Prev),
         "next" if rest.is_empty() => CommandParse::Command(Command::Next),
         "show" => match parse_show_command(rest) {
@@ -80,6 +85,24 @@ fn parse_context_command(rest: &str) -> Result<u32, String> {
     token
         .parse::<u32>()
         .map_err(|_| format!("context: invalid line count: {token}"))
+}
+
+/// Parse the optional PR number argument of `:land [pr]`.
+fn parse_land_command(rest: &str) -> Result<Option<u64>, String> {
+    let mut tokens = rest.split_whitespace();
+    let Some(token) = tokens.next() else {
+        return Ok(None);
+    };
+    if let Some(extra) = tokens.next() {
+        return Err(format!("land: unexpected argument: {extra}"));
+    }
+    let digits = token.strip_prefix('#').unwrap_or(token);
+    let pr = digits
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("land: invalid PR number: {token}"))?;
+    Ok(Some(pr))
 }
 
 fn parse_diff_command(rest: &str) -> Result<Command, String> {
@@ -296,6 +319,30 @@ mod tests {
             CommandParse::Command(Command::Help),
             parse_command("  help  ")
         );
+        assert_eq!(
+            CommandParse::Command(Command::Land(None)),
+            parse_command("land")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Land(Some(2078530))),
+            parse_command("land 2078530")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Land(Some(2078530))),
+            parse_command("land #2078530")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("land: invalid PR number: 0")),
+            parse_command("land 0")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("land: invalid PR number: abc")),
+            parse_command("land abc")
+        );
+        assert_eq!(
+            CommandParse::Error(String::from("land: unexpected argument: extra")),
+            parse_command("land 12 extra")
+        );
         assert_eq!(CommandParse::Command(Command::Prev), parse_command("prev"));
         assert_eq!(CommandParse::Command(Command::Next), parse_command("next"));
         assert_eq!(
@@ -370,6 +417,14 @@ mod tests {
             parse_command("g main")
         );
         assert_eq!(CommandParse::Command(Command::Help), parse_command("he"));
+        assert_eq!(
+            CommandParse::Command(Command::Land(None)),
+            parse_command("l")
+        );
+        assert_eq!(
+            CommandParse::Command(Command::Land(Some(42))),
+            parse_command("l #42")
+        );
         assert_eq!(CommandParse::Command(Command::Next), parse_command("n"));
         assert_eq!(CommandParse::Command(Command::Prev), parse_command("p"));
         assert_eq!(

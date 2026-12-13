@@ -16,6 +16,8 @@ use crate::event_loop::mode::ExternalCommand;
 use crate::event_loop::mode::KeyResult;
 use crate::event_loop::mode::Mode;
 use crate::event_loop::smartlog::open_smartlog;
+use crate::repo::forge::Forge;
+use crate::repo::forge::detect_forge;
 use crate::repo::repo::DiffTool;
 use crate::search::prompt::PromptOutcome;
 use crate::terminal::line::Line;
@@ -81,6 +83,7 @@ pub(crate) async fn on_command_key(el: &mut EventLoop, key: KeyEvent) -> KeyResu
                 }
                 CommandParse::Command(Command::Goto(rev)) => run_sl_goto(el, back, rev),
                 CommandParse::Command(Command::Help) => open_help(el, back.help_back()),
+                CommandParse::Command(Command::Land(pr)) => run_land_command(el, back, pr).await,
                 CommandParse::Command(Command::Prev) => {
                     run_sl_command(el, back, vec![String::from("prev")])
                 }
@@ -192,6 +195,56 @@ fn run_sl_goto(el: &mut EventLoop, back: CommandBack, rev: Option<String>) -> Ke
         }
     };
     run_sl_command(el, back, vec![String::from("goto"), rev])
+}
+
+/// Land an Origin PR stack up through `pr` (or the selected smartlog PR).
+async fn run_land_command(el: &mut EventLoop, back: CommandBack, pr: Option<u64>) -> KeyResult {
+    let pr = match pr {
+        Some(pr) => pr,
+        None => {
+            if !matches!(back, CommandBack::Smartlog) {
+                el.status_error = Some(String::from("land requires smartlog"));
+                return close_command(el, back);
+            }
+            match el.smartlog.selected_commit_pr() {
+                Some(Some(pr)) => pr,
+                Some(None) => {
+                    el.status_error = Some(String::from("selected commit has no PR"));
+                    return close_command(el, back);
+                }
+                None => {
+                    el.status_error = Some(String::from("no commit selected"));
+                    return close_command(el, back);
+                }
+            }
+        }
+    };
+    let forge = match el.smartlog.forge() {
+        Some(forge) => Some(forge.clone()),
+        None => detect_forge().await,
+    };
+    let (org, name) = match forge {
+        Some(Forge::Origin { org, name }) => (org, name),
+        Some(Forge::GitHub { .. }) => {
+            el.status_error = Some(String::from("land requires an Origin repository"));
+            return close_command(el, back);
+        }
+        None => {
+            el.status_error = Some(String::from("not an Origin repository"));
+            return close_command(el, back);
+        }
+    };
+    let args = vec![
+        String::from("pr"),
+        String::from("merge"),
+        pr.to_string(),
+        String::from("-R"),
+        format!("{org}/{name}"),
+    ];
+    let mut cmd = ExternalCommand::direct("origin", args);
+    cmd.select_current_smartlog = false;
+    el.mode = back.into_mode();
+    KeyResult::RunExternal(cmd)
 }
 
 fn run_shell_command(el: &mut EventLoop, back: CommandBack, input: &str) -> KeyResult {

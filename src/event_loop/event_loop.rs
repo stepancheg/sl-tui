@@ -480,13 +480,18 @@ mod tests {
     use crate::event_loop::mode::KeyResult;
     use crate::event_loop::mode::Mode;
     use crate::event_loop::smartlog::SmartlogState;
+    use crate::repo::digest::CommitDigest;
+    use crate::repo::forge::Forge;
     use crate::repo::repo::DiffTool;
+    use crate::repo::sl::smartlog::SmartlogCommit;
+    use crate::repo::sl::smartlog::SmartlogView;
     use crate::repo::sl::smartlog_actor::SmartlogPollControl;
     use crate::search::history::store::History;
     use crate::terminal::bg::TerminalBg;
     use crate::terminal::height::Height;
     use crate::terminal::size::Size;
     use crate::terminal::width::Width;
+    use crate::util::time::ts_secs::TimestampsSecs;
 
     struct Harness {
         el: EventLoop,
@@ -738,6 +743,122 @@ mod tests {
         let res = h.press(KeyCode::Enter).await;
         assert_eq!(true, matches!(res, KeyResult::Continue));
         assert_eq!(true, matches!(h.el.mode, Mode::Files));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_land_command_uses_selected_pr_or_explicit_number() {
+        let mut h = Harness::new(b"");
+
+        // `:land` with no argument outside smartlog sets an error.
+        h.press(KeyCode::Char(':')).await;
+        h.type_str("land").await;
+        let res = h.press(KeyCode::Enter).await;
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(Some("land requires smartlog"), h.el.status_error.as_deref());
+        h.el.status_error = None;
+
+        let make_view = |forge: Option<Forge>| SmartlogView {
+            commits: vec![
+                SmartlogCommit {
+                    node: CommitDigest(String::from("aaaa")),
+                    parents: Vec::new(),
+                    phase: String::from("draft"),
+                    bookmarks: Vec::new(),
+                    desc: String::from("with pr"),
+                    github_pr: Some(2078530),
+                    author: String::from("st"),
+                    date_unix: TimestampsSecs(0),
+                    current: true,
+                },
+                SmartlogCommit {
+                    node: CommitDigest(String::from("bbbb")),
+                    parents: Vec::new(),
+                    phase: String::from("draft"),
+                    bookmarks: Vec::new(),
+                    desc: String::from("no pr"),
+                    github_pr: None,
+                    author: String::from("st"),
+                    date_unix: TimestampsSecs(0),
+                    current: false,
+                },
+            ],
+            rows: Vec::new(),
+            forge,
+        };
+
+        // In smartlog on Origin, `:land` merges the selected commit's PR.
+        h.el.mode = Mode::Smartlog;
+        h.el.smartlog.set_view_for_test(
+            make_view(Some(Forge::Origin {
+                org: String::from("spacexsi"),
+                name: String::from("xai"),
+            })),
+            0,
+        );
+        h.press(KeyCode::Char(':')).await;
+        h.type_str("land").await;
+        let res = h.press(KeyCode::Enter).await;
+        let KeyResult::RunExternal(cmd) = res else {
+            panic!("expected RunExternal");
+        };
+        assert_eq!("origin", cmd.program);
+        assert_eq!(
+            vec![
+                String::from("pr"),
+                String::from("merge"),
+                String::from("2078530"),
+                String::from("-R"),
+                String::from("spacexsi/xai"),
+            ],
+            cmd.args
+        );
+        assert_eq!("origin pr merge 2078530 -R spacexsi/xai", cmd.display);
+        assert_eq!(false, cmd.select_current_smartlog);
+        assert_eq!(true, matches!(h.el.mode, Mode::Smartlog));
+
+        // Explicit PR number overrides selection (even on a commit with no PR).
+        h.el.smartlog.set_view_for_test(
+            make_view(Some(Forge::Origin {
+                org: String::from("spacexsi"),
+                name: String::from("xai"),
+            })),
+            1,
+        );
+        h.press(KeyCode::Char(':')).await;
+        h.type_str("land #99").await;
+        let res = h.press(KeyCode::Enter).await;
+        let KeyResult::RunExternal(cmd) = res else {
+            panic!("expected RunExternal");
+        };
+        assert_eq!("origin pr merge 99 -R spacexsi/xai", cmd.display);
+
+        // Selected commit without a PR fails with a clear message.
+        h.press(KeyCode::Char(':')).await;
+        h.type_str("land").await;
+        let res = h.press(KeyCode::Enter).await;
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(
+            Some("selected commit has no PR"),
+            h.el.status_error.as_deref()
+        );
+        h.el.status_error = None;
+
+        // GitHub repo is rejected.
+        h.el.smartlog.set_view_for_test(
+            make_view(Some(Forge::GitHub {
+                owner: String::from("stepancheg"),
+                repo: String::from("sl-tui"),
+            })),
+            0,
+        );
+        h.press(KeyCode::Char(':')).await;
+        h.type_str("land").await;
+        let res = h.press(KeyCode::Enter).await;
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(
+            Some("land requires an Origin repository"),
+            h.el.status_error.as_deref()
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
