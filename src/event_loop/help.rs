@@ -105,7 +105,9 @@ pub(crate) fn on_help_key(el: &mut EventLoop, key: KeyEvent) -> KeyResult {
         | KeyAction::SearchNext
         | KeyAction::SearchPrev
         | KeyAction::SetMark
-        | KeyAction::GotoMark => KeyResult::Continue,
+        | KeyAction::GotoMark
+        | KeyAction::CursorPageTop
+        | KeyAction::CursorPageBottom => KeyResult::Continue,
         KeyAction::Redraw => {
             el.frames.invalidate();
             KeyResult::Continue

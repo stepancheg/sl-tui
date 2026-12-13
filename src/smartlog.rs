@@ -390,6 +390,89 @@ pub(crate) fn commit_row_range(view: &SmartlogView, commit: usize) -> (usize, us
     (first, last)
 }
 
+/// Inclusive row range belonging solely to `commit` (its header and
+/// description rows, without the top/bottom buffer padding used by
+/// [`commit_row_range`]).
+fn commit_own_row_range(view: &SmartlogView, commit: usize) -> Option<(usize, usize)> {
+    let mut first = None;
+    let mut last = 0;
+    for (i, row) in view.rows.iter().enumerate() {
+        if row.commit == Some(commit) {
+            if first.is_none() {
+                first = Some(i);
+            }
+            last = i;
+        }
+    }
+    first.map(|f| (f, last))
+}
+
+/// Topmost commit to select on `H` for the visible line range
+/// `top_line..=bottom_line`.
+///
+/// Prefers the first commit whose own rows fit completely in the viewport,
+/// falling back to the first commit overlapping the viewport and then nearest.
+pub(crate) fn page_top_commit(
+    view: &SmartlogView,
+    top_line: usize,
+    bottom_line: usize,
+) -> Option<usize> {
+    if view.commits.is_empty() {
+        return None;
+    }
+    let mut first_overlap = None;
+    let mut first_after = None;
+    for i in 0..view.commits.len() {
+        let Some((first, last)) = commit_own_row_range(view, i) else {
+            continue;
+        };
+        if first >= top_line && last <= bottom_line {
+            return Some(i);
+        }
+        if first_overlap.is_none() && last >= top_line && first <= bottom_line {
+            first_overlap = Some(i);
+        }
+        if first_after.is_none() && first >= top_line {
+            first_after = Some(i);
+        }
+    }
+    first_overlap
+        .or(first_after)
+        .or(Some(view.commits.len() - 1))
+}
+
+/// Bottommost commit to select on `L` for the visible line range
+/// `top_line..=bottom_line`.
+///
+/// Prefers the last commit whose own rows fit completely in the viewport,
+/// falling back to the last commit overlapping the viewport and then nearest.
+pub(crate) fn page_bottom_commit(
+    view: &SmartlogView,
+    top_line: usize,
+    bottom_line: usize,
+) -> Option<usize> {
+    if view.commits.is_empty() {
+        return None;
+    }
+    let mut last_overlap = None;
+    let mut last_before = None;
+    for i in (0..view.commits.len()).rev() {
+        let Some((first, last)) = commit_own_row_range(view, i) else {
+            continue;
+        };
+        if first >= top_line && last <= bottom_line {
+            return Some(i);
+        }
+        if last_overlap.is_none() && last >= top_line && first <= bottom_line {
+            last_overlap = Some(i);
+        }
+        if last_before.is_none() && last <= bottom_line {
+            last_before = Some(i);
+        }
+    }
+    last_overlap.or(last_before).or(Some(0))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -699,5 +782,25 @@ mod tests {
         assert_eq!((0, 1), commit_row_range(&view, 0));
         assert_eq!((3, 4), commit_row_range(&view, 1));
         assert_eq!((5, 7), commit_row_range(&view, 2));
+
+        // Full viewport (0..=7): H selects 0, L selects 2.
+        assert_eq!(Some(0), super::page_top_commit(&view, 0, 7));
+        assert_eq!(Some(2), super::page_bottom_commit(&view, 0, 7));
+
+        // Top clipped through commit 0's desc (1..=7): H skips clipped commit 0 to 1.
+        assert_eq!(Some(1), super::page_top_commit(&view, 1, 7));
+        assert_eq!(Some(2), super::page_bottom_commit(&view, 1, 7));
+
+        // Bottom clipped at commit 2's header (0..=5): L skips clipped commit 2 to 1.
+        assert_eq!(Some(0), super::page_top_commit(&view, 0, 5));
+        assert_eq!(Some(1), super::page_bottom_commit(&view, 0, 5));
+
+        // Tiny 1-row viewport on commit 0's desc (1..=1): falls back to overlapping commit 0.
+        assert_eq!(Some(0), super::page_top_commit(&view, 1, 1));
+        assert_eq!(Some(0), super::page_bottom_commit(&view, 1, 1));
+
+        // Tiny 1-row viewport on edge row (2..=2): falls back to nearest commit.
+        assert_eq!(Some(1), super::page_top_commit(&view, 2, 2));
+        assert_eq!(Some(0), super::page_bottom_commit(&view, 2, 2));
     }
 }

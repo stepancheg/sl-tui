@@ -35,6 +35,9 @@ pub(crate) enum KeyAction {
     ScrollBottom,
     ScrollPageDown,
     ScrollPageUp,
+    /// Move list selection to the top / bottom visible entry on the page (`H` / `L`).
+    CursorPageTop,
+    CursorPageBottom,
     Redraw,
     SetMark,
     GotoMark,
@@ -68,7 +71,9 @@ pub(crate) fn apply_scroll_action(view: &mut Renderer, action: KeyAction) {
         | KeyAction::SearchNext
         | KeyAction::SearchPrev
         | KeyAction::SetMark
-        | KeyAction::GotoMark => {}
+        | KeyAction::GotoMark
+        | KeyAction::CursorPageTop
+        | KeyAction::CursorPageBottom => {}
     }
 }
 
@@ -134,6 +139,18 @@ pub(crate) fn key_action(key: &KeyEvent) -> Option<KeyAction> {
         KeyCode::Char('k') | KeyCode::Up => Some(KeyAction::ScrollUp),
         KeyCode::Char('g') | KeyCode::Home => Some(KeyAction::ScrollTop),
         KeyCode::Char('G') | KeyCode::End => Some(KeyAction::ScrollBottom),
+        KeyCode::Char('H')
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            Some(KeyAction::CursorPageTop)
+        }
+        KeyCode::Char('L')
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            Some(KeyAction::CursorPageBottom)
+        }
         KeyCode::Char(' ') | KeyCode::PageDown => Some(KeyAction::ScrollPageDown),
         KeyCode::PageUp => Some(KeyAction::ScrollPageUp),
         KeyCode::Char('s')
@@ -184,5 +201,44 @@ mod tests {
             state: KeyEventState::NONE,
         };
         assert_eq!(true, matches!(key_action(&key), Some(KeyAction::Command)));
+    }
+
+    #[test]
+    fn test_h_and_l_map_to_cursor_page_top_and_bottom() {
+        let press = |code, modifiers| KeyEvent {
+            code,
+            modifiers,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        };
+        assert_eq!(
+            true,
+            matches!(
+                key_action(&press(KeyCode::Char('H'), KeyModifiers::SHIFT)),
+                Some(KeyAction::CursorPageTop)
+            )
+        );
+        assert_eq!(
+            true,
+            matches!(
+                key_action(&press(KeyCode::Char('L'), KeyModifiers::SHIFT)),
+                Some(KeyAction::CursorPageBottom)
+            )
+        );
+        // Ctrl+L stays Redraw; Ctrl+H does not trigger CursorPageTop.
+        assert_eq!(
+            true,
+            matches!(
+                key_action(&press(
+                    KeyCode::Char('L'),
+                    KeyModifiers::CONTROL | KeyModifiers::SHIFT
+                )),
+                Some(KeyAction::Redraw)
+            )
+        );
+        assert_eq!(
+            true,
+            key_action(&press(KeyCode::Char('H'), KeyModifiers::CONTROL)).is_none()
+        );
     }
 }

@@ -25,6 +25,7 @@ use crate::terminal::width::Width;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FileListScroll {
     EnsureSelected,
+    Keep,
     Top,
     Bottom,
 }
@@ -150,6 +151,7 @@ impl FileListState {
                 renderer.ensure_line_visible(row);
             }
             FileListScroll::EnsureSelected => {}
+            FileListScroll::Keep => {}
             FileListScroll::Top => {
                 renderer.scroll_top();
             }
@@ -283,6 +285,40 @@ pub(crate) async fn on_files_key(el: &mut EventLoop, key: KeyEvent) -> KeyResult
             KeyResult::Continue
         }
         KeyAction::Smartlog => open_smartlog(el).await,
+        KeyAction::CursorPageTop => {
+            let preamble = stat_commit_preamble(&el.output.diff, show_preamble);
+            let top = el.help_renderer.top_line_index();
+            if let Some(index) = page_top_stat_index(n, preamble.row_count(), top) {
+                el.files.apply_nav(
+                    FileListNav::Select {
+                        index,
+                        scroll: FileListScroll::Keep,
+                    },
+                    &el.output.diff,
+                    show_preamble,
+                    &mut el.help_renderer,
+                    el.size.width,
+                );
+            }
+            KeyResult::Continue
+        }
+        KeyAction::CursorPageBottom => {
+            let preamble = stat_commit_preamble(&el.output.diff, show_preamble);
+            let bottom = el.help_renderer.bottom_line_index();
+            if let Some(index) = page_bottom_stat_index(n, preamble.row_count(), bottom) {
+                el.files.apply_nav(
+                    FileListNav::Select {
+                        index,
+                        scroll: FileListScroll::Keep,
+                    },
+                    &el.output.diff,
+                    show_preamble,
+                    &mut el.help_renderer,
+                    el.size.width,
+                );
+            }
+            KeyResult::Continue
+        }
         KeyAction::ScrollDown
         | KeyAction::ScrollUp
         | KeyAction::ScrollTop
@@ -380,11 +416,41 @@ fn file_list_nav(
     }
 }
 
+/// First visible stat-row index for `H`, given the preamble height and
+/// viewport top line. Returns `None` when the list is empty.
+fn page_top_stat_index(stat_count: usize, preamble_rows: usize, top_line: usize) -> Option<usize> {
+    if stat_count == 0 {
+        return None;
+    }
+    Some(cmp::min(
+        top_line.saturating_sub(preamble_rows),
+        stat_count - 1,
+    ))
+}
+
+/// Last visible stat-row index for `L`, given the preamble height and
+/// viewport bottom line. Returns `None` when the list is empty.
+fn page_bottom_stat_index(
+    stat_count: usize,
+    preamble_rows: usize,
+    bottom_line: usize,
+) -> Option<usize> {
+    if stat_count == 0 {
+        return None;
+    }
+    Some(cmp::min(
+        bottom_line.saturating_sub(preamble_rows),
+        stat_count - 1,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::event_loop::files::FileListNav;
     use crate::event_loop::files::FileListScroll;
     use crate::event_loop::files::file_list_nav;
+    use crate::event_loop::files::page_bottom_stat_index;
+    use crate::event_loop::files::page_top_stat_index;
     use crate::event_loop::keys::KeyAction;
 
     #[test]
@@ -442,5 +508,27 @@ mod tests {
             }),
             file_list_nav(KeyAction::ScrollBottom, 0, 7, 10, true)
         );
+    }
+
+    #[test]
+    fn test_stat_page_top_and_bottom_index() {
+        assert_eq!(None, page_top_stat_index(0, 0, 0));
+        assert_eq!(None, page_bottom_stat_index(0, 0, 10));
+
+        // Plain list without preamble, scrolled to rows 5..=19 out of 30 files.
+        assert_eq!(Some(5), page_top_stat_index(30, 0, 5));
+        assert_eq!(Some(19), page_bottom_stat_index(30, 0, 19));
+
+        // Short list fitting within the viewport.
+        assert_eq!(Some(0), page_top_stat_index(7, 0, 0));
+        assert_eq!(Some(6), page_bottom_stat_index(7, 0, 20));
+
+        // Commit preamble of 5 rows visible at the top of the viewport (0..=19).
+        assert_eq!(Some(0), page_top_stat_index(30, 5, 0));
+        assert_eq!(Some(14), page_bottom_stat_index(30, 5, 19));
+
+        // Scrolled past the 5-row preamble (10..=29).
+        assert_eq!(Some(5), page_top_stat_index(30, 5, 10));
+        assert_eq!(Some(24), page_bottom_stat_index(30, 5, 29));
     }
 }

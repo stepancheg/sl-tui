@@ -44,6 +44,7 @@ Diff
 Diff stat (s)
 
   j, k           Select file (untracked files follow the stat)
+  H, L           Select top / bottom file on page
   Enter, s       Jump to file in diff
   t              Open smartlog
   Esc            Return
@@ -51,6 +52,7 @@ Diff stat (s)
 Smartlog (t)
 
   j, k           Select commit
+  H, L           Select top / bottom commit on page
   Enter          Open commit (diff -r prev on @)
   c              Open diff -c for commit (. on @)
   v              Open diff -r for commit (. on @)
@@ -162,6 +164,14 @@ mod tests {
         assert_eq!(
             true,
             text.contains("Select file (untracked files follow the stat)")
+        );
+        assert_eq!(
+            true,
+            text.contains("H, L           Select top / bottom file on page")
+        );
+        assert_eq!(
+            true,
+            text.contains("H, L           Select top / bottom commit on page")
         );
         let command_line = text
             .lines()

@@ -33,6 +33,8 @@ use crate::repo::sl::smartlog_actor::SmartlogPollMsg;
 use crate::smartlog::SmartlogSelection;
 use crate::smartlog::commit_header_row;
 use crate::smartlog::commit_row_range;
+use crate::smartlog::page_bottom_commit;
+use crate::smartlog::page_top_commit;
 use crate::smartlog::render_lines;
 use crate::terminal::width::Width;
 use crate::util::time::ts_secs::TimestampsSecs;
@@ -51,6 +53,8 @@ enum SmartlogOpen {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SmartlogScroll {
     EnsureSelected,
+    /// Leave the viewport scroll position untouched (`H` / `L`).
+    Keep,
     /// Keeps the selected header row at the same distance from the viewport
     /// top when a background poll updates the tree.
     KeepOffset {
@@ -330,7 +334,9 @@ impl SmartlogState {
                     renderer.ensure_lines_visible(first, last);
                 }
             }
-            SmartlogScroll::KeepOffset { .. } | SmartlogScroll::EnsureSelected => {}
+            SmartlogScroll::KeepOffset { .. }
+            | SmartlogScroll::EnsureSelected
+            | SmartlogScroll::Keep => {}
         }
     }
 
@@ -560,6 +566,42 @@ pub(crate) async fn on_smartlog_key(el: &mut EventLoop, key: KeyEvent) -> KeyRes
                 n.saturating_sub(1),
                 SmartlogScroll::Bottom,
             );
+            KeyResult::Continue
+        }
+        KeyAction::CursorPageTop => {
+            let target = el.smartlog.view.as_ref().and_then(|view| {
+                page_top_commit(
+                    view,
+                    el.help_renderer.top_line_index(),
+                    el.help_renderer.bottom_line_index(),
+                )
+            });
+            if let Some(target) = target {
+                el.smartlog.move_sel(
+                    &mut el.help_renderer,
+                    el.size.width,
+                    target,
+                    SmartlogScroll::Keep,
+                );
+            }
+            KeyResult::Continue
+        }
+        KeyAction::CursorPageBottom => {
+            let target = el.smartlog.view.as_ref().and_then(|view| {
+                page_bottom_commit(
+                    view,
+                    el.help_renderer.top_line_index(),
+                    el.help_renderer.bottom_line_index(),
+                )
+            });
+            if let Some(target) = target {
+                el.smartlog.move_sel(
+                    &mut el.help_renderer,
+                    el.size.width,
+                    target,
+                    SmartlogScroll::Keep,
+                );
+            }
             KeyResult::Continue
         }
         KeyAction::ScrollPageDown => {
