@@ -473,6 +473,22 @@ pub(crate) fn page_bottom_commit(
     last_overlap.or(last_before).or(Some(0))
 }
 
+/// Middle commit to select on `M` for the visible line range
+/// `top_line..=bottom_line`.
+pub(crate) fn page_middle_commit(
+    view: &SmartlogView,
+    top_line: usize,
+    bottom_line: usize,
+) -> Option<usize> {
+    let top = page_top_commit(view, top_line, bottom_line)?;
+    let bottom = page_bottom_commit(view, top_line, bottom_line)?;
+    if top <= bottom {
+        Some(top + (bottom - top) / 2)
+    } else {
+        Some(bottom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -783,24 +799,29 @@ mod tests {
         assert_eq!((3, 4), commit_row_range(&view, 1));
         assert_eq!((5, 7), commit_row_range(&view, 2));
 
-        // Full viewport (0..=7): H selects 0, L selects 2.
+        // Full viewport (0..=7): H selects 0, M selects 1, L selects 2.
         assert_eq!(Some(0), super::page_top_commit(&view, 0, 7));
+        assert_eq!(Some(1), super::page_middle_commit(&view, 0, 7));
         assert_eq!(Some(2), super::page_bottom_commit(&view, 0, 7));
 
         // Top clipped through commit 0's desc (1..=7): H skips clipped commit 0 to 1.
         assert_eq!(Some(1), super::page_top_commit(&view, 1, 7));
+        assert_eq!(Some(1), super::page_middle_commit(&view, 1, 7));
         assert_eq!(Some(2), super::page_bottom_commit(&view, 1, 7));
 
         // Bottom clipped at commit 2's header (0..=5): L skips clipped commit 2 to 1.
         assert_eq!(Some(0), super::page_top_commit(&view, 0, 5));
+        assert_eq!(Some(0), super::page_middle_commit(&view, 0, 5));
         assert_eq!(Some(1), super::page_bottom_commit(&view, 0, 5));
 
         // Tiny 1-row viewport on commit 0's desc (1..=1): falls back to overlapping commit 0.
         assert_eq!(Some(0), super::page_top_commit(&view, 1, 1));
+        assert_eq!(Some(0), super::page_middle_commit(&view, 1, 1));
         assert_eq!(Some(0), super::page_bottom_commit(&view, 1, 1));
 
         // Tiny 1-row viewport on edge row (2..=2): falls back to nearest commit.
         assert_eq!(Some(1), super::page_top_commit(&view, 2, 2));
+        assert_eq!(Some(0), super::page_middle_commit(&view, 2, 2));
         assert_eq!(Some(0), super::page_bottom_commit(&view, 2, 2));
     }
 }

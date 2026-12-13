@@ -1,10 +1,47 @@
+use std::env;
+
 use crate::command::widget::CommandWidget;
 use crate::search::prompt::Prompt;
 use crate::util::mark::MarkOp;
 
 pub(crate) struct ExternalCommand {
-    pub(crate) program: &'static str,
+    pub(crate) program: String,
     pub(crate) args: Vec<String>,
+    /// Command line printed on the main screen (`$ <display>`).
+    pub(crate) display: String,
+    /// When true and returning to smartlog after success, move selection to `@`.
+    pub(crate) select_current_smartlog: bool,
+}
+
+impl ExternalCommand {
+    /// Run `program` directly with `args` (used for built-in `sl` commands).
+    pub(crate) fn direct(program: &str, args: Vec<String>) -> ExternalCommand {
+        let mut display = String::from(program);
+        for arg in &args {
+            display.push(' ');
+            display.push_str(arg);
+        }
+        ExternalCommand {
+            program: program.to_owned(),
+            args,
+            display,
+            select_current_smartlog: true,
+        }
+    }
+
+    /// Run an arbitrary command string through the user's shell (`$SHELL -c`).
+    pub(crate) fn shell(command: String) -> ExternalCommand {
+        let shell = env::var("SHELL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| String::from("sh"));
+        ExternalCommand {
+            program: shell,
+            args: vec![String::from("-c"), command.clone()],
+            display: command,
+            select_current_smartlog: false,
+        }
+    }
 }
 
 pub(crate) enum KeyResult {

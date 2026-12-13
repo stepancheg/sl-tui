@@ -35,8 +35,9 @@ pub(crate) enum KeyAction {
     ScrollBottom,
     ScrollPageDown,
     ScrollPageUp,
-    /// Move list selection to the top / bottom visible entry on the page (`H` / `L`).
+    /// Move list selection to the top / middle / bottom visible entry on the page (`H` / `M` / `L`).
     CursorPageTop,
+    CursorPageMiddle,
     CursorPageBottom,
     Redraw,
     SetMark,
@@ -73,6 +74,7 @@ pub(crate) fn apply_scroll_action(view: &mut Renderer, action: KeyAction) {
         | KeyAction::SetMark
         | KeyAction::GotoMark
         | KeyAction::CursorPageTop
+        | KeyAction::CursorPageMiddle
         | KeyAction::CursorPageBottom => {}
     }
 }
@@ -145,6 +147,12 @@ pub(crate) fn key_action(key: &KeyEvent) -> Option<KeyAction> {
         {
             Some(KeyAction::CursorPageTop)
         }
+        KeyCode::Char('M')
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            Some(KeyAction::CursorPageMiddle)
+        }
         KeyCode::Char('L')
             if !key.modifiers.contains(KeyModifiers::CONTROL)
                 && !key.modifiers.contains(KeyModifiers::ALT) =>
@@ -216,6 +224,13 @@ mod tests {
             matches!(
                 key_action(&press(KeyCode::Char('H'), KeyModifiers::SHIFT)),
                 Some(KeyAction::CursorPageTop)
+            )
+        );
+        assert_eq!(
+            true,
+            matches!(
+                key_action(&press(KeyCode::Char('M'), KeyModifiers::SHIFT)),
+                Some(KeyAction::CursorPageMiddle)
             )
         );
         assert_eq!(

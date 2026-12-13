@@ -62,7 +62,11 @@ pub(crate) async fn on_command_key(el: &mut EventLoop, key: KeyEvent) -> KeyResu
         }
         PromptOutcome::Cancel => close_command(el, back),
         PromptOutcome::Submit => {
+            let is_shell = widget.is_shell();
             let input = widget.take_input();
+            if is_shell {
+                return run_shell_command(el, back, &input);
+            }
             match parse_command(&input) {
                 CommandParse::Empty => close_command(el, back),
                 CommandParse::Command(Command::Addrm) => {
@@ -190,14 +194,20 @@ fn run_sl_goto(el: &mut EventLoop, back: CommandBack, rev: Option<String>) -> Ke
     run_sl_command(el, back, vec![String::from("goto"), rev])
 }
 
+fn run_shell_command(el: &mut EventLoop, back: CommandBack, input: &str) -> KeyResult {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return close_command(el, back);
+    }
+    el.mode = back.into_mode();
+    KeyResult::RunExternal(ExternalCommand::shell(trimmed.to_owned()))
+}
+
 fn run_sl_command(el: &mut EventLoop, back: CommandBack, args: Vec<String>) -> KeyResult {
     if el.capture.tool != Some(DiffTool::Sl) {
         el.status_error = Some(String::from("command requires sl"));
         return close_command(el, back);
     }
     el.mode = back.into_mode();
-    KeyResult::RunExternal(ExternalCommand {
-        program: "sl",
-        args,
-    })
+    KeyResult::RunExternal(ExternalCommand::direct("sl", args))
 }

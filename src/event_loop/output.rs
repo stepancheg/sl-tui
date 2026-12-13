@@ -347,6 +347,8 @@ pub(crate) async fn on_output_key(el: &mut EventLoop, key: KeyEvent) -> KeyResul
             apply_scroll_action(&mut el.output.renderer, action);
             KeyResult::Continue
         }
-        KeyAction::CursorPageTop | KeyAction::CursorPageBottom => KeyResult::Continue,
+        KeyAction::CursorPageTop | KeyAction::CursorPageMiddle | KeyAction::CursorPageBottom => {
+            KeyResult::Continue
+        }
     }
 }

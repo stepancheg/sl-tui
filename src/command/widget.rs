@@ -32,11 +32,24 @@ impl CommandWidget {
         self.prompt.status_label()
     }
 
+    pub(crate) fn is_shell(&self) -> bool {
+        self.prompt.prefix() == '!'
+    }
+
     pub(crate) fn caret_cols(&self) -> u32 {
         self.prompt.caret_cols()
     }
 
     pub(crate) fn insert_pasted(&mut self, text: &str) -> bool {
+        if !self.is_shell() && self.prompt.query().is_empty() {
+            let trimmed = text.trim_start_matches(char::is_control);
+            if let Some(rest) = trimmed.strip_prefix('!') {
+                self.prompt.set_prefix('!');
+                self.selected = None;
+                let _ = self.prompt.insert_pasted(rest);
+                return true;
+            }
+        }
         if self.prompt.insert_pasted(text) {
             self.selected = None;
             true
@@ -48,6 +61,18 @@ impl CommandWidget {
     pub(crate) fn on_key(&mut self, key: &KeyEvent) -> PromptOutcome {
         let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT);
+        if self.is_shell() {
+            if key.code == KeyCode::Backspace && self.prompt.query().is_empty() {
+                self.prompt.set_prefix(':');
+                return PromptOutcome::Editing;
+            }
+            return self.prompt.on_key(key, &[]);
+        }
+        if plain && key.code == KeyCode::Char('!') && self.prompt.query().is_empty() {
+            self.prompt.set_prefix('!');
+            self.selected = None;
+            return PromptOutcome::Editing;
+        }
         match key.code {
             KeyCode::Up if plain => return self.step_selection(false),
             KeyCode::Down if plain => return self.step_selection(true),
@@ -106,7 +131,7 @@ impl CommandWidget {
         width: Width,
         max_rows: usize,
     ) -> Vec<FrameRow> {
-        if width == Width(0) || max_rows == 0 {
+        if self.is_shell() || width == Width(0) || max_rows == 0 {
             return Vec::new();
         }
         if let Some(spec) = self.active_command_for_args() {
@@ -627,5 +652,75 @@ mod tests {
             PromptOutcome::Ignore,
             prefix_widget.on_key(&press(KeyCode::Tab, KeyModifiers::NONE))
         );
+    }
+
+    #[test]
+    fn test_command_widget_shell_mode_with_bang() {
+        let mut widget = CommandWidget::new();
+        // Move completion selection first, then press `!` at empty prompt.
+        widget.on_key(&press(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(
+            PromptOutcome::Editing,
+            widget.on_key(&press(KeyCode::Char('!'), KeyModifiers::NONE))
+        );
+        assert_eq!(true, widget.is_shell());
+        assert_eq!("!", widget.status_label());
+        assert_eq!(1, widget.caret_cols());
+        assert_eq!(
+            0,
+            widget
+                .completion_rows(TerminalBg::Dark, Width(80), 10)
+                .len()
+        );
+        // Up/Down/Tab do not open command completions in shell mode.
+        assert_eq!(
+            PromptOutcome::Ignore,
+            widget.on_key(&press(KeyCode::Down, KeyModifiers::NONE))
+        );
+        assert_eq!(
+            PromptOutcome::Ignore,
+            widget.on_key(&press(KeyCode::Tab, KeyModifiers::NONE))
+        );
+
+        // Typing and submitting reads the arbitrary command without `!`.
+        for c in "ls -la".chars() {
+            assert_eq!(
+                PromptOutcome::Editing,
+                widget.on_key(&press(KeyCode::Char(c), KeyModifiers::NONE))
+            );
+        }
+        assert_eq!("!ls -la", widget.status_label());
+        assert_eq!(
+            PromptOutcome::Submit,
+            widget.on_key(&press(KeyCode::Enter, KeyModifiers::NONE))
+        );
+        assert_eq!(true, widget.is_shell());
+        assert_eq!("ls -la", widget.take_input());
+
+        // Backspace on empty `!` returns to `:` mode; second Backspace cancels.
+        assert_eq!("!", widget.status_label());
+        assert_eq!(
+            PromptOutcome::Editing,
+            widget.on_key(&press(KeyCode::Backspace, KeyModifiers::NONE))
+        );
+        assert_eq!(false, widget.is_shell());
+        assert_eq!(":", widget.status_label());
+        assert_eq!(
+            PromptOutcome::Cancel,
+            widget.on_key(&press(KeyCode::Backspace, KeyModifiers::NONE))
+        );
+
+        // `!` typed after other characters stays a normal `:` command character.
+        let mut cmd_widget = CommandWidget::new();
+        cmd_widget.insert_pasted("diff -r HEAD^");
+        cmd_widget.on_key(&press(KeyCode::Char('!'), KeyModifiers::NONE));
+        assert_eq!(false, cmd_widget.is_shell());
+        assert_eq!(":diff -r HEAD^!", cmd_widget.status_label());
+
+        // Pasting `!echo hi` into an empty `:` prompt enters shell mode.
+        let mut pasted = CommandWidget::new();
+        assert_eq!(true, pasted.insert_pasted("!echo hi"));
+        assert_eq!(true, pasted.is_shell());
+        assert_eq!("!echo hi", pasted.status_label());
     }
 }

@@ -178,7 +178,7 @@ impl EventLoop {
                     }
                     EventResult::RunExternal(cmd) => {
                         events.suspend_keys();
-                        let succeeded = run_in_main_screen(cmd.program, &cmd.args)?;
+                        let succeeded = run_in_main_screen(&cmd.program, &cmd.args, &cmd.display)?;
                         events.resume_keys();
                         if let Ok(size) = terminal_size() {
                             self.size = size;
@@ -188,7 +188,11 @@ impl EventLoop {
                         self.frames.invalidate();
                         refresh_tx.notify_one();
                         if matches!(self.mode, Mode::Smartlog) {
-                            refresh_smartlog_after_command(self, succeeded).await;
+                            refresh_smartlog_after_command(
+                                self,
+                                succeeded && cmd.select_current_smartlog,
+                            )
+                            .await;
                         }
                         break;
                     }
@@ -713,6 +717,27 @@ mod tests {
                 }
             )
         );
+
+        // `:!echo hi` switches prompt to `!` and runs the command in a shell.
+        h.press(KeyCode::Char('q')).await;
+        h.press(KeyCode::Char(':')).await;
+        h.press(KeyCode::Char('!')).await;
+        h.type_str("echo hi").await;
+        let res = h.press(KeyCode::Enter).await;
+        let KeyResult::RunExternal(cmd) = res else {
+            panic!("expected RunExternal");
+        };
+        assert_eq!(vec![String::from("-c"), String::from("echo hi")], cmd.args);
+        assert_eq!("echo hi", cmd.display);
+        assert_eq!(false, cmd.select_current_smartlog);
+        assert_eq!(true, matches!(h.el.mode, Mode::Files));
+
+        // Empty `:!` closes without running anything.
+        h.press(KeyCode::Char(':')).await;
+        h.press(KeyCode::Char('!')).await;
+        let res = h.press(KeyCode::Enter).await;
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(true, matches!(h.el.mode, Mode::Files));
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -44,6 +44,14 @@ impl Prompt {
         self.prefix == '/'
     }
 
+    pub(crate) fn prefix(&self) -> char {
+        self.prefix
+    }
+
+    pub(crate) fn set_prefix(&mut self, prefix: char) {
+        self.prefix = prefix;
+    }
+
     pub(crate) fn query(&self) -> &str {
         &self.query
     }

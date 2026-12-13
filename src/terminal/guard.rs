@@ -63,30 +63,33 @@ pub(crate) fn restore_terminal() {
 ///
 /// Returns `Ok(true)` when the command exited with status 0, `Ok(false)` when
 /// it failed or could not be spawned.
-pub(crate) fn run_in_main_screen(program: &str, args: &[String]) -> io::Result<bool> {
+pub(crate) fn run_in_main_screen(
+    program: &str,
+    args: &[String],
+    display: &str,
+) -> io::Result<bool> {
     leave_alt_screen()?;
-    let run_result = run_command_and_wait_on_failure(program, args);
+    let run_result = run_command_and_wait_on_failure(program, args, display);
     let reenter_result = enter_alt_screen();
     reenter_result?;
     run_result
 }
 
-fn run_command_and_wait_on_failure(program: &str, args: &[String]) -> io::Result<bool> {
-    let mut cmd_display = String::from(program);
-    for arg in args {
-        cmd_display.push(' ');
-        cmd_display.push_str(arg);
-    }
+fn run_command_and_wait_on_failure(
+    program: &str,
+    args: &[String],
+    display: &str,
+) -> io::Result<bool> {
     {
         let mut stderr = io::stderr();
-        let _ = writeln!(stderr, "$ {cmd_display}");
+        let _ = writeln!(stderr, "$ {display}");
         let _ = stderr.flush();
     }
     let succeeded = match Command::new(program).args(args).status() {
         Ok(status) => status.success(),
         Err(err) => {
             let mut stderr = io::stderr();
-            let _ = writeln!(stderr, "{cmd_display}: {err}");
+            let _ = writeln!(stderr, "{display}: {err}");
             let _ = stderr.flush();
             false
         }

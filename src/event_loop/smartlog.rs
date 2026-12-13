@@ -34,6 +34,7 @@ use crate::smartlog::SmartlogSelection;
 use crate::smartlog::commit_header_row;
 use crate::smartlog::commit_row_range;
 use crate::smartlog::page_bottom_commit;
+use crate::smartlog::page_middle_commit;
 use crate::smartlog::page_top_commit;
 use crate::smartlog::render_lines;
 use crate::terminal::width::Width;
@@ -53,7 +54,7 @@ enum SmartlogOpen {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SmartlogScroll {
     EnsureSelected,
-    /// Leave the viewport scroll position untouched (`H` / `L`).
+    /// Leave the viewport scroll position untouched (`H` / `M` / `L`).
     Keep,
     /// Keeps the selected header row at the same distance from the viewport
     /// top when a background poll updates the tree.
@@ -571,6 +572,24 @@ pub(crate) async fn on_smartlog_key(el: &mut EventLoop, key: KeyEvent) -> KeyRes
         KeyAction::CursorPageTop => {
             let target = el.smartlog.view.as_ref().and_then(|view| {
                 page_top_commit(
+                    view,
+                    el.help_renderer.top_line_index(),
+                    el.help_renderer.bottom_line_index(),
+                )
+            });
+            if let Some(target) = target {
+                el.smartlog.move_sel(
+                    &mut el.help_renderer,
+                    el.size.width,
+                    target,
+                    SmartlogScroll::Keep,
+                );
+            }
+            KeyResult::Continue
+        }
+        KeyAction::CursorPageMiddle => {
+            let target = el.smartlog.view.as_ref().and_then(|view| {
+                page_middle_commit(
                     view,
                     el.help_renderer.top_line_index(),
                     el.help_renderer.bottom_line_index(),

@@ -44,7 +44,7 @@ Diff
 Diff stat (s)
 
   j, k           Select file (untracked files follow the stat)
-  H, L           Select top / bottom file on page
+  H, M, L        Select top / middle / bottom file on page
   Enter, s       Jump to file in diff
   t              Open smartlog
   Esc            Return
@@ -52,7 +52,7 @@ Diff stat (s)
 Smartlog (t)
 
   j, k           Select commit
-  H, L           Select top / bottom commit on page
+  H, M, L        Select top / middle / bottom commit on page
   Enter          Open commit (diff -r prev on @)
   c              Open diff -c for commit (. on @)
   v              Open diff -r for commit (. on @)
@@ -70,6 +70,7 @@ Command line (:)
   Tab            Complete command
   Up, Down       Select completion
   Enter          Apply completion or run command
+  !              Run shell command (at empty prompt)
   Esc            Cancel
 ";
 
@@ -163,15 +164,19 @@ mod tests {
         assert_eq!(true, text.contains("Tab            Complete command"));
         assert_eq!(
             true,
+            text.contains("!              Run shell command (at empty prompt)")
+        );
+        assert_eq!(
+            true,
             text.contains("Select file (untracked files follow the stat)")
         );
         assert_eq!(
             true,
-            text.contains("H, L           Select top / bottom file on page")
+            text.contains("H, M, L        Select top / middle / bottom file on page")
         );
         assert_eq!(
             true,
-            text.contains("H, L           Select top / bottom commit on page")
+            text.contains("H, M, L        Select top / middle / bottom commit on page")
         );
         let command_line = text
             .lines()
