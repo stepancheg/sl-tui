@@ -90,7 +90,7 @@ fn parse_github_status_response(bytes: &[u8]) -> Vec<(u64, PrStatus)> {
             .and_then(pr_check_from_github_rollup);
         let review = pr.review_decision.as_deref().unwrap_or("");
         let state = pr.state.as_deref().unwrap_or("");
-        out.push((pr.number, pr_status_from_parts(state, review, check)));
+        out.push((pr.number, pr_status_from_parts(state, review, None, check)));
     }
     out
 }

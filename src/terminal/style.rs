@@ -58,6 +58,30 @@ pub(crate) struct Style {
 }
 
 impl Style {
+    /// Default terminal style with no colors or attributes.
+    pub(crate) const PLAIN: Style = Style {
+        fg: None,
+        bg: None,
+        bold: false,
+        dim: false,
+        italic: false,
+        underline: false,
+        reverse: false,
+        strikethrough: false,
+    };
+
+    /// Bold text with default terminal colors.
+    pub(crate) const BOLD: Style = Style {
+        bold: true,
+        ..Style::PLAIN
+    };
+
+    /// Dim text with default terminal colors.
+    pub(crate) const DIM: Style = Style {
+        dim: true,
+        ..Style::PLAIN
+    };
+
     /// Absolute SGR sequence for this style (`ESC [ 0; ... m`).
     /// The leading reset makes the sequence independent of the current terminal style.
     pub(crate) fn sgr_sequence(&self) -> String {
@@ -92,10 +116,18 @@ impl Style {
         s
     }
 
-    pub(crate) fn fg(color: TerminalColor) -> Style {
+    pub(crate) const fn fg(color: TerminalColor) -> Style {
         Style {
             fg: Some(color),
-            ..Style::default()
+            ..Style::PLAIN
+        }
+    }
+
+    pub(crate) const fn fg_bold(color: TerminalColor) -> Style {
+        Style {
+            fg: Some(color),
+            bold: true,
+            ..Style::PLAIN
         }
     }
 

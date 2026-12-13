@@ -11,10 +11,10 @@ use crate::terminal::bg::TerminalBg;
 use crate::terminal::line::Line;
 use crate::terminal::style::Style;
 use crate::terminal::width::Width;
-use crate::theme::diff_file_header_style;
-use crate::theme::diff_note_style;
-use crate::theme::diffstat_delete_style;
-use crate::theme::diffstat_insert_style;
+use crate::theme::DIFF_FILE_HEADER_STYLE;
+use crate::theme::DIFF_NOTE_STYLE;
+use crate::theme::DIFFSTAT_DELETE_STYLE;
+use crate::theme::DIFFSTAT_INSERT_STYLE;
 use crate::theme::row_highlight;
 
 const MIN_STAT_GRAPH_WIDTH: usize = 10;
@@ -41,7 +41,7 @@ pub(crate) fn file_list_lines(
     }
     for (i, text) in commit.description.iter().enumerate() {
         let style = if i == 0 {
-            diff_file_header_style()
+            DIFF_FILE_HEADER_STYLE
         } else {
             Style::default()
         };
@@ -52,7 +52,7 @@ pub(crate) fn file_list_lines(
     }
     if files.is_empty() {
         if untracked.is_empty() {
-            lines.push(Line::from_styled("(no files)", diff_note_style()));
+            lines.push(Line::from_styled("(no files)", DIFF_NOTE_STYLE));
             return lines;
         }
     }
@@ -107,10 +107,10 @@ pub(crate) fn file_list_lines(
 
     for (i, file) in files.iter().enumerate() {
         let selected_row = i == selected;
-        let mut name_style = diff_file_header_style();
+        let mut name_style = DIFF_FILE_HEADER_STYLE;
         let mut plain_style = Style::default();
-        let mut ins_style = diffstat_insert_style();
-        let mut del_style = diffstat_delete_style();
+        let mut ins_style = DIFFSTAT_INSERT_STYLE;
+        let mut del_style = DIFFSTAT_DELETE_STYLE;
         if selected_row {
             let bg = Some(row_highlight(terminal_bg));
             name_style.bg = bg;
@@ -187,9 +187,9 @@ fn push_untracked_list_row(
     let overhead = cursor_w
         .saturating_add(pipe_w)
         .saturating_add(UNTRACKED_TAG_WIDTH);
-    let mut name_style = diff_file_header_style();
+    let mut name_style = DIFF_FILE_HEADER_STYLE;
     let mut plain_style = Style::default();
-    let mut tag_style = diff_note_style();
+    let mut tag_style = DIFF_NOTE_STYLE;
     if selected_row {
         let bg = Some(row_highlight(terminal_bg));
         name_style.bg = bg;

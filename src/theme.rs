@@ -15,62 +15,71 @@ pub(crate) const NVIM_DARK_GREY1: TerminalColor = TerminalColor::Rgb(0x07, 0x08,
 // (`eden/scm/sapling/color.py`).
 
 /// Sapling `diff.diffline` (`bold`).
-pub(crate) fn diff_file_header_style() -> Style {
-    let mut style = Style::default();
-    style.bold = true;
-    style
-}
+pub(crate) const DIFF_FILE_HEADER_STYLE: Style = Style::BOLD;
 
 /// Sapling `diff.hunk` (`magenta`).
-pub(crate) fn diff_hunk_header_style() -> Style {
-    Style::fg(TerminalColor::Magenta)
-}
+pub(crate) const DIFF_HUNK_HEADER_STYLE: Style = Style::fg(TerminalColor::Magenta);
 
 /// Sapling `diff.inserted` (`color40`): `+` prefix and pure-insert blocks.
-pub(crate) fn diff_insert_style() -> Style {
-    Style::fg(TerminalColor::Ansi256(40))
-}
+pub(crate) const DIFF_INSERT_STYLE: Style = Style::fg(TerminalColor::Ansi256(40));
 
 /// Sapling `diff.inserted.changed` (`color40`): changed words on inserted lines.
-pub(crate) fn diff_insert_changed_style() -> Style {
-    Style::fg(TerminalColor::Ansi256(40))
-}
+pub(crate) const DIFF_INSERT_CHANGED_STYLE: Style = Style::fg(TerminalColor::Ansi256(40));
 
 /// Sapling `diff.inserted.unchanged` (`color28`): unchanged words on inserted lines.
-pub(crate) fn diff_insert_unchanged_style() -> Style {
-    Style::fg(TerminalColor::Ansi256(28))
-}
+pub(crate) const DIFF_INSERT_UNCHANGED_STYLE: Style = Style::fg(TerminalColor::Ansi256(28));
 
 /// Sapling `diff.deleted` (`color160`): `-` prefix and pure-delete blocks.
-pub(crate) fn diff_delete_style() -> Style {
-    Style::fg(TerminalColor::Ansi256(160))
-}
+pub(crate) const DIFF_DELETE_STYLE: Style = Style::fg(TerminalColor::Ansi256(160));
 
 /// Sapling `diff.deleted.changed` (`color196`): changed words on deleted lines.
-pub(crate) fn diff_delete_changed_style() -> Style {
-    Style::fg(TerminalColor::Ansi256(196))
-}
+pub(crate) const DIFF_DELETE_CHANGED_STYLE: Style = Style::fg(TerminalColor::Ansi256(196));
 
 /// Sapling `diff.deleted.unchanged` (`color124`): unchanged words on deleted lines.
-pub(crate) fn diff_delete_unchanged_style() -> Style {
-    Style::fg(TerminalColor::Ansi256(124))
-}
+pub(crate) const DIFF_DELETE_UNCHANGED_STYLE: Style = Style::fg(TerminalColor::Ansi256(124));
+
+pub(crate) const DIFF_NOTE_STYLE: Style = Style::DIM;
 
 /// Sapling `diffstat.inserted` (`green`).
-pub(crate) fn diffstat_insert_style() -> Style {
-    Style::fg(TerminalColor::Green)
-}
+pub(crate) const DIFFSTAT_INSERT_STYLE: Style = Style::fg(TerminalColor::Green);
 
 /// Sapling `diffstat.deleted` (`red`).
-pub(crate) fn diffstat_delete_style() -> Style {
-    Style::fg(TerminalColor::Red)
-}
+pub(crate) const DIFFSTAT_DELETE_STYLE: Style = Style::fg(TerminalColor::Red);
 
-pub(crate) fn diff_note_style() -> Style {
-    let mut style = Style::default();
-    style.dim = true;
-    style
-}
+// Smartlog PR status styles follow Sapling's `ssl.*` scheme.
+
+/// Sapling `ssl.committed` (`cyan`).
+pub(crate) const SSL_COMMITTED_STYLE: Style = Style::fg(TerminalColor::Cyan);
+
+/// Sapling `ssl.landenqueued` (`brightcyan`).
+pub(crate) const SSL_LAND_ENQUEUED_STYLE: Style = Style::fg(TerminalColor::BrightCyan);
+
+/// Sapling `ssl.landing` (`green`).
+pub(crate) const SSL_LANDING_STYLE: Style = Style::fg(TerminalColor::Green);
+
+/// Sapling `ssl.landfailed` (`red`).
+pub(crate) const SSL_LAND_FAILED_STYLE: Style = Style::fg(TerminalColor::Red);
+
+/// Sapling `ssl.accepted` (`brightgreen bold`).
+pub(crate) const SSL_ACCEPTED_STYLE: Style = Style::fg_bold(TerminalColor::BrightGreen);
+
+/// Sapling `ssl.revision` (`#f21395 bold`).
+pub(crate) const SSL_REVISION_STYLE: Style = Style::fg_bold(TerminalColor::Rgb(242, 19, 149));
+
+/// Sapling `ssl.review` (`#f7923b bold`).
+pub(crate) const SSL_REVIEW_STYLE: Style = Style::fg_bold(TerminalColor::Rgb(247, 146, 59));
+
+/// Sapling `ssl.unpublished` (`#8d949e`).
+pub(crate) const SSL_UNPUBLISHED_STYLE: Style = Style::fg(TerminalColor::Rgb(141, 148, 158));
+
+/// Sapling `ssl.signal_okay` (`green`).
+pub(crate) const SSL_SIGNAL_OKAY_STYLE: Style = Style::fg(TerminalColor::Green);
+
+/// Sapling `ssl.signal_in_progress` (`cyan`).
+pub(crate) const SSL_SIGNAL_IN_PROGRESS_STYLE: Style = Style::fg(TerminalColor::Cyan);
+
+/// Sapling `ssl.signal_failed` (`red`).
+pub(crate) const SSL_SIGNAL_FAILED_STYLE: Style = Style::fg(TerminalColor::Red);
 
 /// Background for a selected row and the status bar: grey on a light
 /// terminal, dark grey on a dark one (256-color 7 and 8).

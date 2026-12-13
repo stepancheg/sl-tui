@@ -19,7 +19,7 @@ use crate::event_loop::smartlog::open_smartlog;
 use crate::repo::repo::DiffTool;
 use crate::search::prompt::PromptOutcome;
 use crate::terminal::line::Line;
-use crate::theme::diff_note_style;
+use crate::theme::DIFF_NOTE_STYLE;
 
 pub(crate) fn begin_command(el: &mut EventLoop, back: CommandBack) -> KeyResult {
     el.mode = Mode::Command {
@@ -117,7 +117,7 @@ fn open_capture_spec(el: &mut EventLoop, spec: CaptureSpec, stat: bool) -> KeyRe
         el.files.index = 0;
         el.mode = Mode::Files;
         el.help_renderer
-            .set_lines(vec![Line::from_styled(&loading_label, diff_note_style())]);
+            .set_lines(vec![Line::from_styled(&loading_label, DIFF_NOTE_STYLE)]);
         el.help_renderer.scroll_top();
     } else {
         el.mode = Mode::Output;

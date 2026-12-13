@@ -9,8 +9,8 @@ use crate::terminal::style::Style;
 use crate::terminal::terminal_str::str::TerminalStr;
 use crate::terminal::terminal_str::string::TerminalString;
 use crate::terminal::width::Width;
-use crate::theme::diff_file_header_style;
-use crate::theme::diff_note_style;
+use crate::theme::DIFF_FILE_HEADER_STYLE;
+use crate::theme::DIFF_NOTE_STYLE;
 use crate::theme::row_highlight;
 
 pub(crate) fn completion_list_rows(
@@ -109,7 +109,7 @@ fn separator_row(width: Width) -> FrameRow {
     let cols = usize::try_from(width.0).unwrap_or(0);
     let mut spans = Vec::new();
     spans.push(Span {
-        style: diff_note_style(),
+        style: DIFF_NOTE_STYLE,
         content: TerminalString::from_str_and_width(&"-".repeat(cols), width),
         link: None,
     });
@@ -128,8 +128,8 @@ fn completion_item_row(
     width: Width,
 ) -> FrameRow {
     let mut prefix_style = Style::default();
-    let mut name_style = diff_file_header_style();
-    let mut desc_style = diff_note_style();
+    let mut name_style = DIFF_FILE_HEADER_STYLE;
+    let mut desc_style = DIFF_NOTE_STYLE;
     if selected {
         let bg = Some(row_highlight(terminal_bg));
         prefix_style.bg = bg;
@@ -169,8 +169,8 @@ fn completion_item_row(
 
 fn flag_help_row(flag: FlagHelp, max_flag: u32, width: Width) -> FrameRow {
     let prefix_style = Style::default();
-    let flag_style = diff_file_header_style();
-    let desc_style = diff_note_style();
+    let flag_style = DIFF_FILE_HEADER_STYLE;
+    let desc_style = DIFF_NOTE_STYLE;
 
     let mut spans = Vec::new();
     let mut used = Width(0);

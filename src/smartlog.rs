@@ -15,6 +15,17 @@ use crate::terminal::color::TerminalColor;
 use crate::terminal::line::Line;
 use crate::terminal::style::Style;
 use crate::terminal::width::Width;
+use crate::theme::SSL_ACCEPTED_STYLE;
+use crate::theme::SSL_COMMITTED_STYLE;
+use crate::theme::SSL_LAND_ENQUEUED_STYLE;
+use crate::theme::SSL_LAND_FAILED_STYLE;
+use crate::theme::SSL_LANDING_STYLE;
+use crate::theme::SSL_REVIEW_STYLE;
+use crate::theme::SSL_REVISION_STYLE;
+use crate::theme::SSL_SIGNAL_FAILED_STYLE;
+use crate::theme::SSL_SIGNAL_IN_PROGRESS_STYLE;
+use crate::theme::SSL_SIGNAL_OKAY_STYLE;
+use crate::theme::SSL_UNPUBLISHED_STYLE;
 use crate::theme::row_highlight;
 use crate::util::time::ts_secs::TimestampsSecs;
 
@@ -181,8 +192,7 @@ fn push_pr_status(
     selected_row: bool,
     terminal_bg: TerminalBg,
 ) {
-    let mut review_style = Style::fg(review_color(status.review));
-    review_style.bold = review_is_bold(status.review);
+    let mut review_style = review_style(status.review);
     apply_row_bg(&mut review_style, selected_row, terminal_bg);
     let mut link_style = review_style;
     link_style.underline = true;
@@ -197,38 +207,32 @@ fn push_pr_status(
     }
     line.push_styled(" ", review_style);
     line.push_styled(status.review_text(), review_style);
-    if let Some(glyph) = status.check_glyph() {
-        let mut signal = Style::fg(check_color(status.check));
+    if let (Some(check), Some(glyph)) = (status.check, status.check_glyph()) {
+        let mut signal = check_style(check);
         apply_row_bg(&mut signal, selected_row, terminal_bg);
         line.push_styled(" ", signal);
         line.push_styled(glyph, signal);
     }
 }
 
-fn review_color(review: PrReview) -> TerminalColor {
-    // Hex values are the truecolor forms of `ssl.*` in Sapling.
+fn review_style(review: PrReview) -> Style {
     match review {
-        PrReview::Closed | PrReview::Merged => TerminalColor::Cyan,
-        PrReview::Approved => TerminalColor::BrightGreen,
-        PrReview::ChangesRequested => TerminalColor::Rgb(242, 19, 149),
-        PrReview::ReviewRequired => TerminalColor::Rgb(247, 146, 59),
-        PrReview::Unreviewed => TerminalColor::Rgb(141, 148, 158),
+        PrReview::Closed | PrReview::Merged => SSL_COMMITTED_STYLE,
+        PrReview::LandQueued => SSL_LAND_ENQUEUED_STYLE,
+        PrReview::Landing => SSL_LANDING_STYLE,
+        PrReview::LandFailed => SSL_LAND_FAILED_STYLE,
+        PrReview::Approved => SSL_ACCEPTED_STYLE,
+        PrReview::ChangesRequested => SSL_REVISION_STYLE,
+        PrReview::ReviewRequired => SSL_REVIEW_STYLE,
+        PrReview::Unreviewed => SSL_UNPUBLISHED_STYLE,
     }
 }
 
-fn review_is_bold(review: PrReview) -> bool {
-    match review {
-        PrReview::Approved | PrReview::ChangesRequested | PrReview::ReviewRequired => true,
-        PrReview::Closed | PrReview::Merged | PrReview::Unreviewed => false,
-    }
-}
-
-fn check_color(check: Option<PrCheck>) -> TerminalColor {
+fn check_style(check: PrCheck) -> Style {
     match check {
-        Some(PrCheck::Ok) => TerminalColor::Green,
-        Some(PrCheck::Pending) => TerminalColor::Cyan,
-        Some(PrCheck::Failed) => TerminalColor::Red,
-        None => TerminalColor::White,
+        PrCheck::Ok => SSL_SIGNAL_OKAY_STYLE,
+        PrCheck::Pending => SSL_SIGNAL_IN_PROGRESS_STYLE,
+        PrCheck::Failed => SSL_SIGNAL_FAILED_STYLE,
     }
 }
 
@@ -603,6 +607,28 @@ mod tests {
         );
         let text = lines[0].plain_text();
         assert_eq!(true, text.contains("#12 Approved \u{2713}"));
+
+        statuses.insert(
+            12,
+            PrStatus {
+                review: PrReview::Landing,
+                check: Some(PrCheck::Ok),
+            },
+        );
+        let landing_lines = render_lines(
+            &view,
+            None,
+            &statuses,
+            TimestampsSecs(0),
+            TerminalBg::Dark,
+            Width(80),
+        );
+        assert_eq!(
+            true,
+            landing_lines[0]
+                .plain_text()
+                .contains("#12 Landing \u{2713}")
+        );
     }
 
     #[test]

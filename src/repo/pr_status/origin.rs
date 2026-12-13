@@ -5,6 +5,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::repo::pr_status::cmd::run_command;
 use crate::repo::pr_status::status::PrCheck;
+use crate::repo::pr_status::status::PrMergeQueue;
 use crate::repo::pr_status::status::PrStatus;
 use crate::repo::pr_status::status::pr_status_from_parts;
 
@@ -49,27 +50,52 @@ fn origin_status_argv(org: &str, name: &str, number: u64) -> Vec<String> {
     argv.push(String::from("-R"));
     argv.push(format!("{org}/{name}"));
     argv.push(String::from("--json"));
-    argv.push(String::from("number,status,reviewDecision,ciState"));
+    argv.push(String::from(
+        "number,status,headSha,reviewDecision,ciState,mergeQueue",
+    ));
     argv
 }
 
 fn parse_origin_status_response(bytes: &[u8]) -> Option<PrStatus> {
     let view: OriginView = serde_json::from_slice(bytes).ok()?;
     let check = view.ci_state.as_ref().and_then(origin_check_rollup);
+    let merge_queue = origin_merge_queue(&view);
     Some(pr_status_from_parts(
         &view.status,
         &view.review_decision,
+        merge_queue,
         check,
     ))
 }
 
 #[derive(Deserialize)]
 struct OriginView {
+    #[serde(default)]
+    number: Option<u64>,
     status: String,
+    #[serde(default, rename = "headSha")]
+    head_sha: Option<String>,
     #[serde(default, rename = "reviewDecision")]
     review_decision: String,
     #[serde(default, rename = "ciState")]
     ci_state: Option<OriginCiState>,
+    #[serde(default, rename = "mergeQueue")]
+    merge_queue: Option<OriginMergeQueue>,
+}
+
+#[derive(Deserialize)]
+struct OriginMergeQueue {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    members: Vec<OriginMergeQueueMember>,
+}
+
+#[derive(Deserialize)]
+struct OriginMergeQueueMember {
+    number: u64,
+    #[serde(default, rename = "headSha")]
+    head_sha: String,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +116,48 @@ struct OriginCheckRun {
     status: String,
     #[serde(default)]
     conclusion: Option<String>,
+}
+
+/// Map Origin's `mergeQueue` summary onto the active or failed
+/// merge-queue state for this PR.
+fn origin_merge_queue(view: &OriginView) -> Option<PrMergeQueue> {
+    let queue = view.merge_queue.as_ref()?;
+    match queue.status.to_ascii_lowercase().as_str() {
+        "queued" => Some(PrMergeQueue::Queued),
+        "validating" | "merging" => Some(PrMergeQueue::Landing),
+        "evicted" => {
+            // An evicted entry can linger after a new commit is pushed;
+            // only treat it as current when this PR's head matches the
+            // queued member SHA (or when SHA info is absent).
+            if merge_queue_matches_head(view, queue) {
+                Some(PrMergeQueue::Failed)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// True unless the PR and the matching merge-queue member both carry
+/// head SHAs and they disagree.
+fn merge_queue_matches_head(view: &OriginView, queue: &OriginMergeQueue) -> bool {
+    let Some(number) = view.number else {
+        return true;
+    };
+    let Some(head_sha) = view.head_sha.as_deref() else {
+        return true;
+    };
+    if head_sha.is_empty() {
+        return true;
+    }
+    let Some(member) = queue.members.iter().find(|m| m.number == number) else {
+        return true;
+    };
+    if member.head_sha.is_empty() {
+        return true;
+    }
+    member.head_sha == head_sha
 }
 
 /// Roll check runs up the way Origin's commit rollup does: a failure
@@ -191,6 +259,135 @@ mod tests {
     }
 
     #[test]
+    fn test_origin_merge_queue_statuses() {
+        let queued = br#"{
+          "number": 10,
+          "status": "open",
+          "headSha": "aaaa",
+          "reviewDecision": "APPROVED",
+          "mergeQueue": {
+            "status": "queued",
+            "members": [{"number": 10, "headSha": "aaaa"}]
+          }
+        }"#;
+        assert_eq!(
+            Some(PrStatus {
+                review: PrReview::LandQueued,
+                check: None,
+            }),
+            parse_origin_status_response(queued)
+        );
+
+        let validating = br#"{
+          "number": 10,
+          "status": "open",
+          "headSha": "aaaa",
+          "reviewDecision": "APPROVED",
+          "mergeQueue": {
+            "status": "validating",
+            "members": [{"number": 10, "headSha": "aaaa"}]
+          }
+        }"#;
+        assert_eq!(
+            Some(PrStatus {
+                review: PrReview::Landing,
+                check: None,
+            }),
+            parse_origin_status_response(validating)
+        );
+
+        let merging = br#"{
+          "number": 10,
+          "status": "open",
+          "headSha": "aaaa",
+          "reviewDecision": "APPROVED",
+          "mergeQueue": {
+            "status": "merging",
+            "members": [{"number": 10, "headSha": "aaaa"}]
+          }
+        }"#;
+        assert_eq!(
+            Some(PrStatus {
+                review: PrReview::Landing,
+                check: None,
+            }),
+            parse_origin_status_response(merging)
+        );
+
+        let evicted_current = br#"{
+          "number": 10,
+          "status": "open",
+          "headSha": "aaaa",
+          "reviewDecision": "APPROVED",
+          "mergeQueue": {
+            "status": "evicted",
+            "members": [{"number": 10, "headSha": "aaaa"}]
+          }
+        }"#;
+        assert_eq!(
+            Some(PrStatus {
+                review: PrReview::LandFailed,
+                check: None,
+            }),
+            parse_origin_status_response(evicted_current)
+        );
+
+        let evicted_stale = br#"{
+          "number": 10,
+          "status": "open",
+          "headSha": "bbbb",
+          "reviewDecision": "APPROVED",
+          "mergeQueue": {
+            "status": "evicted",
+            "members": [{"number": 10, "headSha": "aaaa"}]
+          }
+        }"#;
+        assert_eq!(
+            Some(PrStatus {
+                review: PrReview::Approved,
+                check: None,
+            }),
+            parse_origin_status_response(evicted_stale)
+        );
+
+        let cancelled = br#"{
+          "number": 10,
+          "status": "open",
+          "headSha": "aaaa",
+          "reviewDecision": "APPROVED",
+          "mergeQueue": {
+            "status": "cancelled",
+            "members": [{"number": 10, "headSha": "aaaa"}]
+          }
+        }"#;
+        assert_eq!(
+            Some(PrStatus {
+                review: PrReview::Approved,
+                check: None,
+            }),
+            parse_origin_status_response(cancelled)
+        );
+
+        let merged = br#"{
+          "number": 10,
+          "status": "merged",
+          "headSha": "aaaa",
+          "reviewDecision": "APPROVED",
+          "mergeQueue": {
+            "status": "merged",
+            "members": [{"number": 10, "headSha": "aaaa"}]
+          }
+        }"#;
+        assert_eq!(
+            Some(PrStatus {
+                review: PrReview::Merged,
+                check: None,
+            }),
+            parse_origin_status_response(merged)
+        );
+    }
+
+    #[test]
     fn test_origin_status_command_argv() {
         assert_eq!(
             vec![
@@ -201,7 +398,7 @@ mod tests {
                 String::from("-R"),
                 String::from("spacexsi/xai"),
                 String::from("--json"),
-                String::from("number,status,reviewDecision,ciState"),
+                String::from("number,status,headSha,reviewDecision,ciState,mergeQueue"),
             ],
             origin_status_argv("spacexsi", "xai", 9)
         );

@@ -12,15 +12,15 @@ use crate::terminal::line::Line;
 use crate::terminal::parse::parse_command_output;
 use crate::terminal::style::Style;
 use crate::terminal::width::Width;
-use crate::theme::diff_delete_changed_style;
-use crate::theme::diff_delete_style;
-use crate::theme::diff_delete_unchanged_style;
-use crate::theme::diff_file_header_style;
-use crate::theme::diff_hunk_header_style;
-use crate::theme::diff_insert_changed_style;
-use crate::theme::diff_insert_style;
-use crate::theme::diff_insert_unchanged_style;
-use crate::theme::diff_note_style;
+use crate::theme::DIFF_DELETE_CHANGED_STYLE;
+use crate::theme::DIFF_DELETE_STYLE;
+use crate::theme::DIFF_DELETE_UNCHANGED_STYLE;
+use crate::theme::DIFF_FILE_HEADER_STYLE;
+use crate::theme::DIFF_HUNK_HEADER_STYLE;
+use crate::theme::DIFF_INSERT_CHANGED_STYLE;
+use crate::theme::DIFF_INSERT_STYLE;
+use crate::theme::DIFF_INSERT_UNCHANGED_STYLE;
+use crate::theme::DIFF_NOTE_STYLE;
 
 /// Line range of a file header in the projected view. `start..end` are
 /// indices into the view's lines. Derived from [`FileDiff`], not from
@@ -88,7 +88,7 @@ impl DiffView {
                     let start = lines.len();
                     lines.push(Line::from_styled(
                         &file_header_text(file),
-                        diff_file_header_style(),
+                        DIFF_FILE_HEADER_STYLE,
                     ));
                     let end = lines.len();
                     headers.push(FileHeaderSpan { start, end });
@@ -100,7 +100,7 @@ impl DiffView {
         }
         if lines.is_empty() {
             // A clean empty diff would otherwise be a blank screen.
-            lines.push(Line::from_styled("(no changes)", diff_note_style()));
+            lines.push(Line::from_styled("(no changes)", DIFF_NOTE_STYLE));
         }
         DiffView {
             lines,
@@ -125,7 +125,7 @@ pub(crate) fn file_header_index(headers: &[FileHeaderSpan], line: usize) -> Opti
 
 fn push_file_body(file: &FileDiff, context: u32, lines: &mut Vec<Line>) {
     if file.binary {
-        lines.push(Line::from_styled("Binary files differ", diff_note_style()));
+        lines.push(Line::from_styled("Binary files differ", DIFF_NOTE_STYLE));
     }
     for hunk in &file.hunks {
         if hunk.old_len == 0
@@ -134,10 +134,7 @@ fn push_file_body(file: &FileDiff, context: u32, lines: &mut Vec<Line>) {
             && hunk_is_notes_only(&hunk.lines)
         {
             for line in &hunk.lines {
-                lines.push(Line::from_styled(
-                    &expand_tabs(&line.text),
-                    diff_note_style(),
-                ));
+                lines.push(Line::from_styled(&expand_tabs(&line.text), DIFF_NOTE_STYLE));
             }
             continue;
         }
@@ -151,7 +148,7 @@ fn push_file_body(file: &FileDiff, context: u32, lines: &mut Vec<Line>) {
 fn push_sub_hunk(sub: &SubHunk<'_>, lines: &mut Vec<Line>) {
     lines.push(Line::from_styled(
         &expand_tabs(&hunk_header_text(sub)),
-        diff_hunk_header_style(),
+        DIFF_HUNK_HEADER_STYLE,
     ));
     let mut i = 0;
     while i < sub.lines.len() {
@@ -163,7 +160,7 @@ fn push_sub_hunk(sub: &SubHunk<'_>, lines: &mut Vec<Line>) {
             }
             HunkLineKind::Note => {
                 let text = expand_tabs(&sub.lines[i].text);
-                lines.push(Line::from_styled(&text, diff_note_style()));
+                lines.push(Line::from_styled(&text, DIFF_NOTE_STYLE));
                 i += 1;
             }
             HunkLineKind::Delete | HunkLineKind::Insert => {
@@ -192,43 +189,35 @@ fn push_change_block(deleted: &[HunkLine], inserted: &[HunkLine], lines: &mut Ve
     let ins_texts: Vec<&str> = inserted.iter().map(|line| line.text.as_str()).collect();
 
     if let Some(wd) = word_diff(&del_texts, &ins_texts) {
-        let del_prefix = diff_delete_style();
-        let del_changed = diff_delete_changed_style();
-        let del_unchanged = diff_delete_unchanged_style();
         for segments in &wd.deleted {
             lines.push(build_word_diff_line(
                 "-",
-                del_prefix,
+                DIFF_DELETE_STYLE,
                 segments,
-                del_changed,
-                del_unchanged,
+                DIFF_DELETE_CHANGED_STYLE,
+                DIFF_DELETE_UNCHANGED_STYLE,
             ));
         }
 
-        let ins_prefix = diff_insert_style();
-        let ins_changed = diff_insert_changed_style();
-        let ins_unchanged = diff_insert_unchanged_style();
         for segments in &wd.inserted {
             lines.push(build_word_diff_line(
                 "+",
-                ins_prefix,
+                DIFF_INSERT_STYLE,
                 segments,
-                ins_changed,
-                ins_unchanged,
+                DIFF_INSERT_CHANGED_STYLE,
+                DIFF_INSERT_UNCHANGED_STYLE,
             ));
         }
         return;
     }
 
-    let del_style = diff_delete_style();
     for line in deleted {
         let text = expand_tabs(&format!("-{text}", text = line.text));
-        lines.push(Line::from_styled(&text, del_style));
+        lines.push(Line::from_styled(&text, DIFF_DELETE_STYLE));
     }
-    let ins_style = diff_insert_style();
     for line in inserted {
         let text = expand_tabs(&format!("+{text}", text = line.text));
-        lines.push(Line::from_styled(&text, ins_style));
+        lines.push(Line::from_styled(&text, DIFF_INSERT_STYLE));
     }
 }
 
@@ -317,12 +306,12 @@ mod tests {
     use crate::diff::view::file_header_index;
     use crate::terminal::line::Line;
     use crate::terminal::style::Style;
-    use crate::theme::diff_delete_changed_style;
-    use crate::theme::diff_delete_style;
-    use crate::theme::diff_delete_unchanged_style;
-    use crate::theme::diff_insert_changed_style;
-    use crate::theme::diff_insert_style;
-    use crate::theme::diff_insert_unchanged_style;
+    use crate::theme::DIFF_DELETE_CHANGED_STYLE;
+    use crate::theme::DIFF_DELETE_STYLE;
+    use crate::theme::DIFF_DELETE_UNCHANGED_STYLE;
+    use crate::theme::DIFF_INSERT_CHANGED_STYLE;
+    use crate::theme::DIFF_INSERT_STYLE;
+    use crate::theme::DIFF_INSERT_UNCHANGED_STYLE;
 
     fn spans_of(line: &Line) -> Vec<(&str, Style)> {
         line.spans
@@ -401,18 +390,18 @@ diff --git a/foo b/foo
         let view = DiffView::from_output(&parse_diff(input), 3);
         assert_eq!(
             vec![
-                ("-", diff_delete_style()),
-                ("this", diff_delete_changed_style()),
-                (" is the first ", diff_delete_unchanged_style()),
-                ("line", diff_delete_changed_style()),
+                ("-", DIFF_DELETE_STYLE),
+                ("this", DIFF_DELETE_CHANGED_STYLE),
+                (" is the first ", DIFF_DELETE_UNCHANGED_STYLE),
+                ("line", DIFF_DELETE_CHANGED_STYLE),
             ],
             spans_of(&view.lines[2])
         );
         assert_eq!(
             vec![
-                ("+that", diff_insert_changed_style()),
-                (" is the first ", diff_insert_unchanged_style()),
-                ("paragraph", diff_insert_changed_style()),
+                ("+that", DIFF_INSERT_CHANGED_STYLE),
+                (" is the first ", DIFF_INSERT_UNCHANGED_STYLE),
+                ("paragraph", DIFF_INSERT_CHANGED_STYLE),
             ],
             spans_of(&view.lines[3])
         );
@@ -431,11 +420,11 @@ diff --git a/foo b/foo
 ";
         let view = DiffView::from_output(&parse_diff(input), 3);
         assert_eq!(
-            vec![("-only deleted", diff_delete_style())],
+            vec![("-only deleted", DIFF_DELETE_STYLE)],
             spans_of(&view.lines[2])
         );
         assert_eq!(
-            vec![("+only inserted", diff_insert_style())],
+            vec![("+only inserted", DIFF_INSERT_STYLE)],
             spans_of(&view.lines[4])
         );
     }
@@ -456,10 +445,10 @@ diff --git a/foo b/foo
         assert_eq!("+       this one with two tab", view.lines[3].plain_text());
         assert_eq!(
             vec![
-                ("-", diff_delete_style()),
-                ("       this one with ", diff_delete_unchanged_style()),
-                ("one", diff_delete_changed_style()),
-                (" tab", diff_delete_unchanged_style()),
+                ("-", DIFF_DELETE_STYLE),
+                ("       this one with ", DIFF_DELETE_UNCHANGED_STYLE),
+                ("one", DIFF_DELETE_CHANGED_STYLE),
+                (" tab", DIFF_DELETE_UNCHANGED_STYLE),
             ],
             spans_of(&view.lines[2])
         );
