@@ -1,6 +1,6 @@
-use crate::terminal::bg::TerminalBg;
-use crate::terminal::color::TerminalColor;
-use crate::terminal::style::Style;
+use crate::term::bg::TerminalBg;
+use crate::term::color::TerminalColor;
+use crate::term::style::Style;
 
 /// Neovim `NvimLightYellow`.
 pub(crate) const NVIM_LIGHT_YELLOW: TerminalColor = TerminalColor::Rgb(0xfc, 0xe0, 0x94);
@@ -113,9 +113,9 @@ pub(crate) fn search_highlight(base: Style, terminal_bg: TerminalBg, current: bo
 
 #[cfg(test)]
 mod tests {
-    use crate::terminal::bg::TerminalBg;
-    use crate::terminal::color::TerminalColor;
-    use crate::terminal::style::Style;
+    use crate::term::bg::TerminalBg;
+    use crate::term::color::TerminalColor;
+    use crate::term::style::Style;
     use crate::theme::NVIM_DARK_YELLOW;
     use crate::theme::NVIM_LIGHT_YELLOW;
     use crate::theme::row_highlight;

@@ -37,7 +37,8 @@ use crate::smartlog::page_bottom_commit;
 use crate::smartlog::page_middle_commit;
 use crate::smartlog::page_top_commit;
 use crate::smartlog::render_lines;
-use crate::terminal::width::Width;
+use crate::term::width::Width;
+use crate::theme::row_highlight;
 use crate::util::time::ts_secs::TimestampsSecs;
 
 /// How Enter / `c` / `v` on a smartlog row opens a diff.
@@ -335,6 +336,15 @@ impl SmartlogState {
         if !same_lines {
             renderer.set_lines(lines);
         }
+        let fill_eol = self
+            .sel
+            .as_ref()
+            .and_then(|sel| sel.resolve(view))
+            .map(|index| {
+                let (first, last) = commit_row_range(view, index);
+                (first, last, row_highlight(renderer.terminal_bg()))
+            });
+        renderer.set_fill_eol(fill_eol);
         match scroll {
             SmartlogScroll::Top => {
                 renderer.scroll_top();

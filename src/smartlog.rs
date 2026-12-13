@@ -10,11 +10,11 @@ use crate::repo::sl::smartlog::SmartlogCommit;
 use crate::repo::sl::smartlog::SmartlogRow;
 use crate::repo::sl::smartlog::SmartlogRowKind;
 use crate::repo::sl::smartlog::SmartlogView;
-use crate::terminal::bg::TerminalBg;
-use crate::terminal::color::TerminalColor;
-use crate::terminal::line::Line;
-use crate::terminal::style::Style;
-use crate::terminal::width::Width;
+use crate::term::bg::TerminalBg;
+use crate::term::color::TerminalColor;
+use crate::term::line::Line;
+use crate::term::style::Style;
+use crate::term::width::Width;
 use crate::theme::SSL_ACCEPTED_STYLE;
 use crate::theme::SSL_COMMITTED_STYLE;
 use crate::theme::SSL_LAND_ENQUEUED_STYLE;
@@ -166,8 +166,6 @@ pub(crate) fn render_lines(
             }
         }
         // Selected rows fill to the right edge, same as the diffstat.
-        // Spaces cover the columns our width counts; fill_eol paints any
-        // further screen cells (box-drawing glyphs are ambiguous-width).
         if selected_row {
             let cols = usize::try_from(width.0).unwrap_or(0);
             let used = usize::try_from(line.width().0).unwrap_or(0);
@@ -176,7 +174,6 @@ pub(crate) fn render_lines(
                 apply_row_bg(&mut pad_style, true, terminal_bg);
                 line.push_styled(&" ".repeat(cols - used), pad_style);
             }
-            line.fill_eol = true;
         }
         lines.push(line);
     }
@@ -510,8 +507,9 @@ mod tests {
     use crate::smartlog::commit_row_range;
     use crate::smartlog::format_age;
     use crate::smartlog::render_lines;
-    use crate::terminal::bg::TerminalBg;
-    use crate::terminal::width::Width;
+    use crate::term::bg::TerminalBg;
+    use crate::term::width::Width;
+    use crate::theme::row_highlight;
     use crate::util::time::ts_secs::TimestampsSecs;
 
     #[test]
@@ -675,8 +673,18 @@ mod tests {
         assert_eq!(2, lines.len());
         assert_eq!(width, lines[0].width());
         assert_eq!(width, lines[1].width());
-        assert_eq!(true, lines[0].fill_eol);
-        assert_eq!(true, lines[1].fill_eol);
+        assert!(
+            lines[0]
+                .spans
+                .iter()
+                .all(|s| s.style.bg == Some(row_highlight(TerminalBg::Dark)))
+        );
+        assert!(
+            lines[1]
+                .spans
+                .iter()
+                .all(|s| s.style.bg == Some(row_highlight(TerminalBg::Dark)))
+        );
         let unselected = render_lines(
             &view,
             None,
@@ -687,8 +695,8 @@ mod tests {
         );
         assert_eq!(true, unselected[0].width().0 < width.0);
         assert_eq!(true, unselected[1].width().0 < width.0);
-        assert_eq!(false, unselected[0].fill_eol);
-        assert_eq!(false, unselected[1].fill_eol);
+        assert!(unselected[0].spans.iter().all(|s| s.style.bg.is_none()));
+        assert!(unselected[1].spans.iter().all(|s| s.style.bg.is_none()));
     }
 
     #[test]

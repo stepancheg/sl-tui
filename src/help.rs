@@ -1,6 +1,6 @@
 use crate::command::spec::command_names;
-use crate::terminal::line::Line;
-use crate::terminal::parse::parse_command_output;
+use crate::term::line::Line;
+use crate::term::parse::parse_command_output;
 
 const HELP: &str = "\
 Mode switch
@@ -86,23 +86,19 @@ pub(crate) fn help_lines() -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use std::cmp;
-    use std::num::NonZeroU16;
 
     use crate::command::spec::command_names;
     use crate::help::help_lines;
-    use crate::render::frame_renderer::FrameRenderer;
     use crate::render::renderer::Renderer;
-    use crate::terminal::bg::TerminalBg;
-    use crate::terminal::height::Height;
-    use crate::terminal::size::Size;
-    use crate::terminal::width::Width;
+    use crate::term::bg::TerminalBg;
+    use crate::term::fullscreen::frame_renderer::FrameRenderer;
+    use crate::term::height::Height;
+    use crate::term::size::Size;
+    use crate::term::test_vt::new_parser;
+    use crate::term::width::Width;
 
     fn vt_parser(rows: u16, cols: u16) -> vt100::Parser {
-        vt100::Parser::new(
-            NonZeroU16::new(rows).unwrap(),
-            NonZeroU16::new(cols).unwrap(),
-            0,
-        )
+        new_parser(rows, cols, 0)
     }
 
     #[test]

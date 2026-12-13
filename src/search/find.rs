@@ -1,9 +1,32 @@
 use crate::render::renderer::Renderer;
 use crate::search::state::CaseMode;
 use crate::search::state::Search;
-use crate::terminal::line::Line;
-use crate::terminal::line::compile_search;
-use crate::terminal::line::fold_case;
+use crate::term::line::Line;
+
+/// less case rules: `-I` always folds; `-i` folds only when `pattern` has no uppercase.
+pub(crate) fn fold_case(pattern: &str, ignore_case: bool, ignore_case_always: bool) -> bool {
+    ignore_case_always || (ignore_case && !pattern.chars().any(char::is_uppercase))
+}
+
+/// Compile `pattern` as a regex. `fold` enables case-insensitive matching.
+pub(crate) fn compile_search(pattern: &str, fold: bool) -> Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(pattern)
+        .case_insensitive(fold)
+        .build()
+}
+
+/// Non-overlapping byte ranges of `re` in `line`'s plain text.
+/// Zero-width matches are skipped.
+pub(crate) fn match_ranges(line: &Line, re: &regex::Regex) -> Vec<(usize, usize)> {
+    let text = line.plain_text();
+    let mut ranges = Vec::new();
+    for m in re.find_iter(&text) {
+        if m.start() < m.end() {
+            ranges.push((m.start(), m.end()));
+        }
+    }
+    ranges
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SearchOutcome {
@@ -114,7 +137,7 @@ pub(crate) fn occurrences(lines: &[Line], pattern: &str, ignore_case: bool) -> V
 fn occurrences_with(lines: &[Line], re: &regex::Regex) -> Vec<Occurrence> {
     let mut occs = Vec::new();
     for (line, text) in lines.iter().enumerate() {
-        for (byte_start, _) in text.match_ranges(re) {
+        for (byte_start, _) in match_ranges(text, re) {
             occs.push(Occurrence { line, byte_start });
         }
     }
@@ -197,15 +220,13 @@ fn find_backward(lines: &[Line], pattern: &str, start: usize) -> Option<usize> {
 #[cfg_attr(not(test), expect(dead_code))]
 fn line_contains(line: &Line, pattern: &str) -> bool {
     match compile_search(pattern, false) {
-        Ok(re) => !line.match_ranges(&re).is_empty(),
+        Ok(re) => !match_ranges(line, &re).is_empty(),
         Err(_) => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU16;
-
     use crate::render::renderer::Renderer;
     use crate::render::wrapped_row::WrappedRow;
     use crate::search::find::SearchOutcome;
@@ -214,20 +235,17 @@ mod tests {
     use crate::search::find::search_next;
     use crate::search::find::submit_prompt;
     use crate::search::state::Search;
-    use crate::terminal::bg::TerminalBg;
-    use crate::terminal::color::TerminalColor;
-    use crate::terminal::height::Height;
-    use crate::terminal::parse::parse_command_output;
-    use crate::terminal::size::Size;
-    use crate::terminal::width::Width;
+    use crate::term::bg::TerminalBg;
+    use crate::term::color::TerminalColor;
+    use crate::term::height::Height;
+    use crate::term::parse::parse_command_output;
+    use crate::term::size::Size;
+    use crate::term::test_vt::new_parser;
+    use crate::term::width::Width;
     use crate::theme::NVIM_LIGHT_YELLOW;
 
     fn vt_parser(rows: u16, cols: u16) -> vt100::Parser {
-        vt100::Parser::new(
-            NonZeroU16::new(rows).unwrap(),
-            NonZeroU16::new(cols).unwrap(),
-            0,
-        )
+        new_parser(rows, cols, 0)
     }
 
     fn size(width: u32, height: u32) -> Size {
@@ -437,7 +455,7 @@ mod tests {
     fn test_occurrence_index_on_same_line() {
         let size = size(20, 6);
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
+        let mut prev = crate::term::fullscreen::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"foo foo\nbar\nfoo\nx\nx\nx\nx\nx\n"));
         let mut search = Search::new();
         assert_eq!(

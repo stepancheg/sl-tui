@@ -1,9 +1,9 @@
 - Use ASCII unless a non-ASCII character is required (for example a
   test of wide-character handling). No em dashes, en dashes, arrows,
   or other typographic Unicode in comments, docs, or scripts.
-- Wrap Markdown to 80 characters per line. A table row may run longer
-  when a cell cannot break across lines.
-- Use `cargo +nightly fmt` to format rust code
+- Wrap commit messages and Markdown files at 75 characters per line.
+  Code blocks, tables, and single unbreakable tokens may run longer.
+- Use `cargo +nightly fmt` to format Rust code
 - On commit, run `cargo +nightly fmt` when the change includes Rust
   code
 - Use `cargo check --all-targets` when checking compilation
@@ -17,21 +17,24 @@
   Prefer private (no `pub`) over `pub(crate)` where possible. A
   `pub(crate)` item used only in its own module (including that
   module's tests) must be private.
+- Use `ArcError` / `ArcResult` (`crate::arc_error`) for fallible
+  application APIs; do not use `anyhow` outside `arc_error`
 - Use `"{x}"` instead of `"{}"` for format strings where `x` is the
   variable name
 - Do not use `map_or`, use `map(..).unwrap_or(..)` instead
 - Do not use `.take()`. Use `mem::take` instead
 - Use `cmp::min` instead of `.min`
-- Do not use `Default::default()`
+- Do not use `Default::default()`; name the type explicitly (e.g.,
+  `Foo::default()`)
 - When deriving `Display`, use qualified name
   (e.g., `derive_more::Display`)
 - Do not use `super` keyword; use imports (`use crate::...`) instead
-- Do not use `use ... as` except in arc-error
+- Do not use `use ... as` except in `arc_error`
+- Place imports at the module top, not in the middle of a file
 - Do not use the `ref` keyword. Match by value and borrow in the guard
   (e.g., `Err(err) if err.kind() == ...`)
 - Prefer imports over qualified names (e.g., `use foo::Bar; Bar` not
   `foo::Bar`)
-- Do not import `anyhow::Result`. Always write `anyhow::Result`
 - Do not use `Self` except in return type
 - In `assert_eq!`, expected value is LHS
   (e.g., `assert_eq!(expected, actual)`)
@@ -43,8 +46,12 @@
 - Do not use `#[cfg(test)]` outside of tests. Test-only functions
   belong in the test module. Items that stay outside tests but are
   used only by tests use `#[cfg_attr(not(test), expect(dead_code))]`
+- Do not use `#[allow(dead_code)]` or `#![allow(dead_code)]`. Use
+  `#[expect(dead_code)]` for unused items, or
+  `#[cfg_attr(not(test), expect(dead_code))]` for items used only by
+  tests.
 - Submodules are allowed only in `mod.rs`
-- No code in `mod.rs`, only `mod` declarations
+- No code in `mod.rs`, only `mod` declarations (except `arc_error`)
 - No module may contain both code and submodules. A module is either
   a `mod.rs` that only declares submodules, or a single file of code
   with no `mod` declarations (inline `#[cfg(test)] mod tests` is

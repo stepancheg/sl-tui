@@ -3,6 +3,8 @@ use std::str;
 
 use tokio::process::Command;
 
+use crate::arc_error;
+use crate::arc_error::ArcResult;
 use crate::repo::digest::CommitDigest;
 use crate::repo::forge::Forge;
 use crate::repo::forge::detect_forge;
@@ -79,10 +81,10 @@ fn sl_smartlog_command() -> Vec<String> {
 }
 
 /// Run [`sl_smartlog_command`] in the current directory.
-pub(crate) async fn fetch_smartlog() -> anyhow::Result<SmartlogView> {
+pub(crate) async fn fetch_smartlog() -> ArcResult<SmartlogView> {
     let argv = sl_smartlog_command();
     let Some((program, args)) = argv.split_first() else {
-        anyhow::bail!("empty smartlog command");
+        return Err(arc_error!("empty smartlog command"));
     };
     let output = Command::new(program)
         .args(args)
@@ -93,7 +95,7 @@ pub(crate) async fn fetch_smartlog() -> anyhow::Result<SmartlogView> {
         .await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("sl smartlog failed: {stderr}");
+        return Err(arc_error!("sl smartlog failed: {stderr}"));
     }
     let mut view = parse_smartlog_view(&output.stdout)?;
     view.forge = detect_forge().await;
@@ -103,12 +105,12 @@ pub(crate) async fn fetch_smartlog() -> anyhow::Result<SmartlogView> {
 /// Parse NDJSON from [`sl_smartlog_command`]. Graph prefixes and
 /// edge-only lines are skipped; only the commit records are returned.
 #[cfg_attr(not(test), expect(dead_code))]
-fn parse_smartlog(bytes: &[u8]) -> anyhow::Result<Vec<SmartlogCommit>> {
+fn parse_smartlog(bytes: &[u8]) -> ArcResult<Vec<SmartlogCommit>> {
     Ok(parse_smartlog_view(bytes)?.commits)
 }
 
 /// Parse smartlog stdout into commits plus the graph rows to paint.
-fn parse_smartlog_view(bytes: &[u8]) -> anyhow::Result<SmartlogView> {
+fn parse_smartlog_view(bytes: &[u8]) -> ArcResult<SmartlogView> {
     let text = str::from_utf8(bytes)?;
     let mut commits = Vec::new();
     let mut rows = Vec::new();
@@ -195,7 +197,7 @@ struct RawCommit {
     cur: String,
 }
 
-fn parse_smartlog_line(line: &str) -> anyhow::Result<SmartlogCommit> {
+fn parse_smartlog_line(line: &str) -> ArcResult<SmartlogCommit> {
     let raw: RawCommit = serde_json::from_str(line)?;
     let mut parents = Vec::new();
     if raw.p1 != NULL_NODE {

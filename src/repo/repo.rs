@@ -1,6 +1,7 @@
 use std::env;
 use std::path::Path;
 
+use crate::arc_error::ArcResult;
 use crate::repo::git::git_commit_diff_command;
 use crate::repo::git::git_commit_header_command;
 use crate::repo::git::git_diff_command;
@@ -24,16 +25,16 @@ pub(crate) const DEFAULT_CONTEXT: u32 = 3;
 pub(crate) const MAX_CONTEXT: u32 = 10_000;
 
 #[cfg_attr(not(test), expect(dead_code))]
-fn diff_command_in(dir: &Path) -> anyhow::Result<Vec<String>> {
+fn diff_command_in(dir: &Path) -> ArcResult<Vec<String>> {
     let tool = diff_tool_in(dir)?;
     Ok(command_for_tool(tool, DEFAULT_CONTEXT, None, None))
 }
 
-fn diff_tool_in(dir: &Path) -> anyhow::Result<DiffTool> {
+fn diff_tool_in(dir: &Path) -> ArcResult<DiffTool> {
     repo_kind(dir)
 }
 
-pub(crate) fn diff_tool() -> anyhow::Result<DiffTool> {
+pub(crate) fn diff_tool() -> ArcResult<DiffTool> {
     let dir = env::current_dir()?;
     diff_tool_in(&dir)
 }
@@ -142,7 +143,7 @@ pub(crate) enum DiffTool {
     Git,
 }
 
-fn repo_kind(start: &Path) -> anyhow::Result<DiffTool> {
+fn repo_kind(start: &Path) -> ArcResult<DiffTool> {
     Ok(RepoMeta::discover_in(start)?.tool())
 }
 

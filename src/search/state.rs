@@ -1,9 +1,9 @@
 use std::cmp;
 
 use crate::render::renderer::Renderer;
+use crate::search::find::fold_case;
 use crate::search::find::occurrences;
-use crate::terminal::line::Line;
-use crate::terminal::line::fold_case;
+use crate::term::line::Line;
 
 pub(crate) const PATTERN_NOT_FOUND: &str = "Pattern not found";
 pub(crate) const NO_PREVIOUS_SEARCH: &str = "No previous search";
@@ -246,8 +246,6 @@ impl Search {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU16;
-
     use crate::render::renderer::Renderer;
     use crate::search::find::SearchOutcome;
     use crate::search::find::search_next;
@@ -255,11 +253,12 @@ mod tests {
     use crate::search::state::CaseMode;
     use crate::search::state::Search;
     use crate::search::state::status_after_output;
-    use crate::terminal::bg::TerminalBg;
-    use crate::terminal::height::Height;
-    use crate::terminal::parse::parse_command_output;
-    use crate::terminal::size::Size;
-    use crate::terminal::width::Width;
+    use crate::term::bg::TerminalBg;
+    use crate::term::height::Height;
+    use crate::term::parse::parse_command_output;
+    use crate::term::size::Size;
+    use crate::term::test_vt::new_parser;
+    use crate::term::width::Width;
 
     fn size(width: u32, height: u32) -> Size {
         Size {
@@ -311,7 +310,7 @@ mod tests {
     fn test_toggle_ignore_case_refreshes_hits() {
         let size = size(10, 6);
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
+        let mut prev = crate::term::fullscreen::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"FOO\nfoo\nFoo\nbar\n"));
         let mut search = Search::new();
         assert_eq!(
@@ -338,8 +337,7 @@ mod tests {
         );
         let mut buf = Vec::new();
         renderer.draw(&mut buf, &mut prev).unwrap();
-        let mut parser =
-            vt100::Parser::new(NonZeroU16::new(6).unwrap(), NonZeroU16::new(10).unwrap(), 0);
+        let mut parser = new_parser(6, 10, 0);
         parser.process(&buf);
         // "FOO" on line 0 is now a hit.
         let cell = parser.screen().cell(0, 0).unwrap();

@@ -7,11 +7,11 @@ use crate::command::overlay::completion_list_rows;
 use crate::command::spec::COMMANDS;
 use crate::command::spec::CommandSpec;
 use crate::command::spec::resolve_command_name;
-use crate::render::frame::FrameRow;
 use crate::search::prompt::Prompt;
 use crate::search::prompt::PromptOutcome;
-use crate::terminal::bg::TerminalBg;
-use crate::terminal::width::Width;
+use crate::term::bg::TerminalBg;
+use crate::term::fullscreen::frame::FrameRow;
+use crate::term::width::Width;
 
 /// Bottom-line `:` command prompt widget with prefix-filtered completion.
 pub(crate) struct CommandWidget {
@@ -225,14 +225,14 @@ mod tests {
     use crate::command::widget::CommandWidget;
     use crate::command::widget::longest_common_prefix;
     use crate::render::bar::StatusBar;
-    use crate::render::frame_renderer::FrameRenderer;
     use crate::render::renderer::Renderer;
     use crate::search::prompt::PromptOutcome;
-    use crate::terminal::bg::TerminalBg;
-    use crate::terminal::height::Height;
-    use crate::terminal::parse::parse_command_output;
-    use crate::terminal::size::Size;
-    use crate::terminal::width::Width;
+    use crate::term::bg::TerminalBg;
+    use crate::term::fullscreen::frame_renderer::FrameRenderer;
+    use crate::term::height::Height;
+    use crate::term::parse::parse_command_output;
+    use crate::term::size::Size;
+    use crate::term::width::Width;
 
     fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent {

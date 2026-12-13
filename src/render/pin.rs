@@ -5,19 +5,19 @@ use crate::diff::view::file_header_index;
 use crate::render::layout::ViewLayout;
 use crate::render::layout::content_capacity;
 use crate::render::layout::pin_row_budget;
-use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
 use crate::render::wrapped_row::WrappedRow;
+use crate::term::fullscreen::wrapped_lines::WrappedLines;
 
 /// Pinned file-header geometry and scroll-stop math for a wrapped buffer.
 pub(crate) struct PinLayout<'a> {
-    lines: &'a LinesWithWrappedRowCount,
+    lines: &'a WrappedLines,
     file_headers: &'a [FileHeaderSpan],
     body_height: u32,
 }
 
 impl<'a> PinLayout<'a> {
     pub(crate) fn new(
-        lines: &'a LinesWithWrappedRowCount,
+        lines: &'a WrappedLines,
         file_headers: &'a [FileHeaderSpan],
         body_height: u32,
     ) -> PinLayout<'a> {
@@ -26,6 +26,14 @@ impl<'a> PinLayout<'a> {
             file_headers,
             body_height,
         }
+    }
+
+    fn visual_row_of_line(&self, line_idx: usize) -> WrappedRow {
+        WrappedRow::try_from(self.lines.visual_row_of_line(line_idx)).unwrap_or(WrappedRow::MAX)
+    }
+
+    fn line_at_visual_row(&self, visual_row: WrappedRow) -> usize {
+        self.lines.line_at_row(visual_row.as_usize())
     }
 
     /// Content window and optional pinned file header for `raw_top`.
@@ -64,7 +72,7 @@ impl<'a> PinLayout<'a> {
         let header = self.file_headers.get(index).copied()?;
         let body = self.header_end_row(header);
         if body.as_usize() < self.lines.total() {
-            let line = self.lines.line_at_visual_row(body);
+            let line = self.line_at_visual_row(body);
             if file_header_index(self.file_headers, line) == Some(index)
                 && !self.row_is_in_header(body)
             {
@@ -133,7 +141,7 @@ impl<'a> PinLayout<'a> {
     pub(crate) fn row_visible(&self, layout: &ViewLayout, row: WrappedRow) -> bool {
         if layout.pin_rows > 0 {
             if let Some(header) = layout.pin_header {
-                let start = self.lines.visual_row_of_line(header.start);
+                let start = self.visual_row_of_line(header.start);
                 let end = start.saturating_add(WrappedRow(layout.pin_rows));
                 if row >= start && row < end {
                     return true;
@@ -166,7 +174,7 @@ impl<'a> PinLayout<'a> {
             // No body lines in this file.
             return WrappedRow(0);
         }
-        let line = self.lines.line_at_visual_row(body);
+        let line = self.line_at_visual_row(body);
         if file_header_index(self.file_headers, line) != Some(0) {
             return WrappedRow(0);
         }
@@ -208,7 +216,7 @@ impl<'a> PinLayout<'a> {
         let Some(header) = self.file_header_at_row(row) else {
             return false;
         };
-        let line = self.lines.line_at_visual_row(row);
+        let line = self.line_at_visual_row(row);
         let Some(0) = file_header_index(self.file_headers, line) else {
             return false;
         };
@@ -219,7 +227,7 @@ impl<'a> PinLayout<'a> {
         if self.row_is_in_header(body) {
             return false;
         }
-        let body_line = self.lines.line_at_visual_row(body);
+        let body_line = self.line_at_visual_row(body);
         file_header_index(self.file_headers, body_line) == Some(0)
     }
 
@@ -228,21 +236,21 @@ impl<'a> PinLayout<'a> {
         if total == 0 || row.as_usize() >= total || self.file_headers.is_empty() {
             return false;
         }
-        let line = self.lines.line_at_visual_row(row);
+        let line = self.line_at_visual_row(row);
         self.file_headers
             .iter()
             .any(|header| line >= header.start && line < header.end)
     }
 
     fn header_end_row(&self, header: FileHeaderSpan) -> WrappedRow {
-        self.lines.visual_row_of_line(header.end)
+        self.visual_row_of_line(header.end)
     }
 
     fn pin_visual_rows_for_header(&self, header: FileHeaderSpan) -> u32 {
         if self.body_height <= 1 || self.lines.total() == 0 {
             return 0;
         }
-        let header_start_row = self.lines.visual_row_of_line(header.start);
+        let header_start_row = self.visual_row_of_line(header.start);
         let header_end_row = self.header_end_row(header);
         let header_rows = header_end_row.saturating_sub(header_start_row).0;
         pin_row_budget(header_rows, self.body_height)
@@ -257,7 +265,7 @@ impl<'a> PinLayout<'a> {
             content_row,
             WrappedRow::try_from(total - 1).unwrap_or(WrappedRow::MAX),
         );
-        let line = self.lines.line_at_visual_row(row);
+        let line = self.line_at_visual_row(row);
         let index = file_header_index(self.file_headers, line)?;
         Some(self.file_headers[index])
     }
@@ -277,7 +285,7 @@ impl<'a> PinLayout<'a> {
                 .file_header_at_row(WrappedRow::try_from(total - 1).unwrap_or(WrappedRow::MAX));
         }
         if self.row_is_in_header(content_start) {
-            let line = self.lines.line_at_visual_row(content_start);
+            let line = self.line_at_visual_row(content_start);
             let idx = file_header_index(self.file_headers, line)?;
             if idx == 0 {
                 return None;

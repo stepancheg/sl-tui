@@ -8,6 +8,8 @@ use crossterm::event::KeyEventKind;
 use tokio::sync::mpsc::Receiver;
 use tokio_util::task::AbortOnDropHandle;
 
+use crate::arc_error;
+use crate::arc_error::ArcResult;
 use crate::diff::model::DiffOutput;
 use crate::event_loop::capture::CaptureState;
 use crate::event_loop::command::on_command_key;
@@ -32,19 +34,19 @@ use crate::event_loop::smartlog::on_smartlog_key;
 use crate::event_loop::smartlog::open_smartlog;
 use crate::event_loop::smartlog::refresh_smartlog_after_command;
 use crate::render::bar::StatusBar;
-use crate::render::frame::Frame;
-use crate::render::frame_renderer::FrameRenderer;
 use crate::render::renderer::Renderer;
 use crate::repo::pr_status::actor::PrStatusBatch;
 use crate::repo::sl::smartlog_actor::SmartlogPollMsg;
 use crate::search::history::store::History;
-use crate::terminal::bg::TerminalBg;
-use crate::terminal::guard::run_in_main_screen;
-use crate::terminal::height::Height;
-use crate::terminal::key_reader::KeyReader;
-use crate::terminal::size::Size;
-use crate::terminal::size::terminal_size;
-use crate::terminal::width::Width;
+use crate::term::bg::TerminalBg;
+use crate::term::fullscreen::frame::Frame;
+use crate::term::fullscreen::frame_renderer::FrameRenderer;
+use crate::term::guard::TerminalGuard;
+use crate::term::height::Height;
+use crate::term::key_reader::KeyReader;
+use crate::term::size::Size;
+use crate::term::size::terminal_size;
+use crate::term::width::Width;
 use crate::util::notify_pair::NotifyTx;
 
 enum EventResult {
@@ -116,6 +118,7 @@ impl EventLoop {
 
     pub(crate) async fn run(
         mut self,
+        guard: &mut TerminalGuard,
         first_lines: DiffOutput,
         output_rx: Receiver<DiffOutput>,
         keys: KeyReader,
@@ -123,9 +126,10 @@ impl EventLoop {
         capture_task: AbortOnDropHandle<()>,
         smartlog_rx: Option<Receiver<SmartlogPollMsg>>,
         pr_result_rx: Receiver<PrStatusBatch>,
-    ) -> anyhow::Result<()> {
+    ) -> ArcResult<()> {
         let result = self
             .run_loop(
+                guard,
                 first_lines,
                 output_rx,
                 keys,
@@ -141,6 +145,7 @@ impl EventLoop {
 
     async fn run_loop(
         &mut self,
+        guard: &mut TerminalGuard,
         first_lines: DiffOutput,
         output_rx: Receiver<DiffOutput>,
         keys: KeyReader,
@@ -148,7 +153,7 @@ impl EventLoop {
         capture_task: AbortOnDropHandle<()>,
         smartlog_rx: Option<Receiver<SmartlogPollMsg>>,
         pr_result_rx: Receiver<PrStatusBatch>,
-    ) -> anyhow::Result<()> {
+    ) -> ArcResult<()> {
         let mut events = EventSource::new(output_rx, smartlog_rx, pr_result_rx, keys);
         let mut out = io::stdout();
         self.on_command_output(first_lines);
@@ -178,7 +183,8 @@ impl EventLoop {
                     }
                     EventResult::RunExternal(cmd) => {
                         events.suspend_keys();
-                        let succeeded = run_in_main_screen(&cmd.program, &cmd.args, &cmd.display)?;
+                        let succeeded =
+                            guard.run_in_main_screen(&cmd.program, &cmd.args, &cmd.display)?;
                         events.resume_keys();
                         if let Ok(size) = terminal_size() {
                             self.size = size;
@@ -336,7 +342,7 @@ impl EventLoop {
         pager.compose_frame(bar, &overlay)
     }
 
-    fn draw(&mut self, out: &mut impl Write) -> io::Result<()> {
+    fn draw(&mut self, out: &mut impl Write) -> ArcResult<()> {
         let frame = self.compose_frame();
         self.frames.render(out, frame)
     }
@@ -365,7 +371,7 @@ impl EventLoop {
         }
     }
 
-    async fn open_start_view(&mut self) -> anyhow::Result<()> {
+    async fn open_start_view(&mut self) -> ArcResult<()> {
         let start = self.start_view;
         self.start_view = StartView::Diff;
         match start {
@@ -380,8 +386,8 @@ impl EventLoop {
                     return Ok(());
                 }
                 match self.status_error.as_deref() {
-                    Some(msg) => anyhow::bail!("{msg}"),
-                    None => anyhow::bail!("smartlog failed"),
+                    Some(msg) => Err(arc_error!("{msg}")),
+                    None => Err(arc_error!("smartlog failed")),
                 }
             }
         }
@@ -487,10 +493,10 @@ mod tests {
     use crate::repo::sl::smartlog::SmartlogView;
     use crate::repo::sl::smartlog_actor::SmartlogPollControl;
     use crate::search::history::store::History;
-    use crate::terminal::bg::TerminalBg;
-    use crate::terminal::height::Height;
-    use crate::terminal::size::Size;
-    use crate::terminal::width::Width;
+    use crate::term::bg::TerminalBg;
+    use crate::term::height::Height;
+    use crate::term::size::Size;
+    use crate::term::width::Width;
     use crate::util::time::ts_secs::TimestampsSecs;
 
     struct Harness {

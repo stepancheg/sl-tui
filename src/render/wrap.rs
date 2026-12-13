@@ -1,13 +1,15 @@
 use std::cmp;
 
 use crate::render::anchor::LinePos;
-use crate::render::frame::FrameRow;
-use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
 use crate::render::wrapped_row::WrappedRow;
-use crate::terminal::bg::TerminalBg;
-use crate::terminal::line::Line;
-use crate::terminal::span::Span;
-use crate::terminal::width::Width;
+use crate::search::find::match_ranges;
+use crate::term::bg::TerminalBg;
+use crate::term::color::TerminalColor;
+use crate::term::fullscreen::frame::FrameRow;
+use crate::term::fullscreen::wrapped_lines::WrappedLines;
+use crate::term::line::Line;
+use crate::term::span::Span;
+use crate::term::width::Width;
 use crate::theme::search_highlight;
 
 /// Active search highlight. `current` is the selected match's line and byte offset.
@@ -24,25 +26,25 @@ pub(crate) fn line_byte_len(line: &Line) -> usize {
     n
 }
 
-pub(crate) fn wrapped_row_of_pos(lines: &LinesWithWrappedRowCount, pos: LinePos) -> WrappedRow {
+pub(crate) fn wrapped_row_of_pos(lines: &WrappedLines, pos: LinePos) -> WrappedRow {
     if lines.is_empty() {
         return WrappedRow(0);
     }
     let line_idx = cmp::min(pos.line, lines.len() - 1);
-    let base = lines.visual_row_of_line(line_idx);
+    let base = WrappedRow::try_from(lines.visual_row_of_line(line_idx)).unwrap_or(WrappedRow::MAX);
     let offset = visual_row_offset_for_byte(&lines.lines()[line_idx], lines.width(), pos.offset);
     base.saturating_add(offset)
 }
 
-pub(crate) fn pos_of_wrapped_row(lines: &LinesWithWrappedRowCount, row: WrappedRow) -> LinePos {
+pub(crate) fn pos_of_wrapped_row(lines: &WrappedLines, row: WrappedRow) -> LinePos {
     let total = lines.total();
     if lines.is_empty() || total == 0 {
         return LinePos::default();
     }
     let last = WrappedRow::try_from(total - 1).unwrap_or(WrappedRow::MAX);
     let row = cmp::min(row, last);
-    let line = lines.line_at_visual_row(row);
-    let base = lines.visual_row_of_line(line);
+    let line = lines.line_at_row(row.as_usize());
+    let base = WrappedRow::try_from(lines.visual_row_of_line(line)).unwrap_or(WrappedRow::MAX);
     let within = row.saturating_sub(base);
     let offset = byte_offset_at_wrap_row(&lines.lines()[line], lines.width(), within);
     LinePos { line, offset }
@@ -85,8 +87,9 @@ fn byte_offset_at_wrap_row(line: &Line, terminal_width: Width, target: WrappedRo
 /// Lines entirely outside that range are counted, not built.
 /// A line that crosses an edge is built and then trimmed.
 pub(crate) fn visual_rows_in_range(
-    lines: &LinesWithWrappedRowCount,
+    lines: &WrappedLines,
     highlight: Option<&Highlight>,
+    fill_eol: Option<(usize, usize, TerminalColor)>,
     terminal_bg: TerminalBg,
     start: WrappedRow,
     end: WrappedRow,
@@ -96,22 +99,29 @@ pub(crate) fn visual_rows_in_range(
     if terminal_width == 0 || start >= end || start.as_usize() >= lines.total() {
         return rows;
     }
-    let first_line = lines.line_at_visual_row(start);
+    let first_line = lines.line_at_row(start.as_usize());
     for line_idx in first_line..lines.len() {
-        let acc = lines.visual_row_of_line(line_idx);
+        let acc =
+            WrappedRow::try_from(lines.visual_row_of_line(line_idx)).unwrap_or(WrappedRow::MAX);
         if acc >= end {
             break;
         }
-        let line_end = lines.visual_row_of_line(line_idx + 1);
+        let line_end =
+            WrappedRow::try_from(lines.visual_row_of_line(line_idx + 1)).unwrap_or(WrappedRow::MAX);
         // Rows of this line before `start`, and how many of its rows
         // fall in `start..end`.
         let skip = start.saturating_sub(acc);
         let keep = cmp::min(line_end, end).saturating_sub(cmp::max(acc, start));
+        let row_fill_eol = match fill_eol {
+            Some((first, last, color)) if line_idx >= first && line_idx <= last => Some(color),
+            _ => None,
+        };
         let built = line_visual_rows(
             &lines.lines()[line_idx],
             terminal_width,
             highlight,
             line_idx,
+            row_fill_eol,
             terminal_bg,
         );
         for part in built
@@ -172,6 +182,7 @@ fn line_visual_rows(
     terminal_width: Width,
     highlight: Option<&Highlight>,
     line_idx: usize,
+    fill_eol: Option<TerminalColor>,
     terminal_bg: TerminalBg,
 ) -> Vec<FrameRow> {
     let mut rows = Vec::new();
@@ -179,7 +190,7 @@ fn line_visual_rows(
         return rows;
     }
     let ranges = match highlight {
-        Some(highlight) => line.match_ranges(&highlight.regex),
+        Some(highlight) => match_ranges(line, &highlight.regex),
         None => Vec::new(),
     };
     let current_byte = match highlight {
@@ -189,7 +200,7 @@ fn line_visual_rows(
         },
         None => None,
     };
-    let mut spans: Vec<Span> = Vec::new();
+    let mut current = Line::new();
     let mut col = Width(0);
     let mut byte_off = 0usize;
     for span in &line.spans {
@@ -215,34 +226,26 @@ fn line_visual_rows(
             }
             if col + w > terminal_width {
                 rows.push(FrameRow {
-                    spans,
+                    line: current,
                     wraps_to_next: col == terminal_width,
-                    fill_eol: line.fill_eol,
+                    fill_eol,
                 });
-                spans = Vec::new();
+                current = Line::new();
                 col = Width(0);
             }
-            let link = span_link.clone();
-            match spans.last_mut() {
-                Some(last) if last.style == style && last.link == link => {
-                    last.content.push_str(ch_str);
-                }
-                _ => {
-                    spans.push(Span {
-                        style,
-                        content: ch_str.to_owned(),
-                        link,
-                    });
-                }
-            }
+            current.push(Span {
+                style,
+                content: ch_str.to_owned(),
+                link: span_link.clone(),
+            });
             col += w;
         }
     }
-    if !spans.is_empty() || rows.is_empty() {
+    if !current.spans.is_empty() || rows.is_empty() {
         rows.push(FrameRow {
-            spans,
+            line: current,
             wraps_to_next: false,
-            fill_eol: line.fill_eol,
+            fill_eol,
         });
     }
     rows
@@ -252,14 +255,14 @@ fn line_visual_rows(
 mod tests {
     use std::cmp;
 
-    use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
-    use crate::render::lines_with_wrapped_row_count::line_visual_row_count;
     use crate::render::wrap::line_visual_rows;
     use crate::render::wrap::visual_rows_in_range;
     use crate::render::wrapped_row::WrappedRow;
-    use crate::terminal::bg::TerminalBg;
-    use crate::terminal::parse::parse_command_output;
-    use crate::terminal::width::Width;
+    use crate::term::bg::TerminalBg;
+    use crate::term::fullscreen::wrapped_lines::WrappedLines;
+    use crate::term::fullscreen::wrapped_lines::line_visual_row_count;
+    use crate::term::parse::parse_command_output;
+    use crate::term::width::Width;
 
     #[test]
     fn test_visual_row_count_matches_built_rows() {
@@ -280,16 +283,19 @@ mod tests {
                 let terminal_width = Width(width);
                 let mut built_total = 0usize;
                 for (line_idx, line) in lines.iter().enumerate() {
-                    let built =
-                        line_visual_rows(line, terminal_width, None, line_idx, TerminalBg::Dark)
-                            .len();
-                    assert_eq!(
-                        built,
-                        line_visual_row_count(line, terminal_width).as_usize()
-                    );
+                    let built = line_visual_rows(
+                        line,
+                        terminal_width,
+                        None,
+                        line_idx,
+                        None,
+                        TerminalBg::Dark,
+                    )
+                    .len();
+                    assert_eq!(built, line_visual_row_count(line, terminal_width));
                     built_total = built_total.saturating_add(built);
                 }
-                let counted = LinesWithWrappedRowCount::new(lines.clone(), terminal_width);
+                let counted = WrappedLines::new(lines.clone(), terminal_width);
                 assert_eq!(built_total, counted.total());
                 // A window that starts and ends mid-buffer, including a
                 // window that splits a wrapped line, matches a full build.
@@ -299,9 +305,14 @@ mod tests {
                 }
                 let mut full = Vec::new();
                 for (line_idx, line) in lines.iter().enumerate() {
-                    for part in
-                        line_visual_rows(line, terminal_width, None, line_idx, TerminalBg::Dark)
-                    {
+                    for part in line_visual_rows(
+                        line,
+                        terminal_width,
+                        None,
+                        line_idx,
+                        None,
+                        TerminalBg::Dark,
+                    ) {
                         full.push(part);
                     }
                 }
@@ -309,6 +320,7 @@ mod tests {
                 let end = cmp::min(total, start.saturating_add(cmp::max(1, total / 2)));
                 let sliced = visual_rows_in_range(
                     &counted,
+                    None,
                     None,
                     TerminalBg::Dark,
                     WrappedRow::try_from(start).unwrap(),
@@ -319,7 +331,7 @@ mod tests {
                     assert_eq!(expected.width(), got.width());
                     let expected_wraps = i + 1 < sliced.len() && expected.wraps_to_next;
                     assert_eq!(expected_wraps, got.wraps_to_next);
-                    assert_eq!(expected.spans, got.spans);
+                    assert_eq!(expected.line, got.line);
                 }
             }
         }

@@ -7,10 +7,10 @@ use crate::diff::model::FileDiff;
 use crate::diff::model::HunkLineKind;
 use crate::diff::model::file_header_text;
 use crate::diff::preamble::CommitPreamble;
-use crate::terminal::bg::TerminalBg;
-use crate::terminal::line::Line;
-use crate::terminal::style::Style;
-use crate::terminal::width::Width;
+use crate::term::bg::TerminalBg;
+use crate::term::line::Line;
+use crate::term::style::Style;
+use crate::term::width::Width;
 use crate::theme::DIFF_FILE_HEADER_STYLE;
 use crate::theme::DIFF_NOTE_STYLE;
 use crate::theme::DIFFSTAT_DELETE_STYLE;
@@ -313,9 +313,9 @@ mod tests {
     use crate::diff::parse::parse_diff;
     use crate::diff::preamble::CommitPreamble;
     use crate::diff::stat::file_list_lines;
-    use crate::terminal::bg::TerminalBg;
-    use crate::terminal::color::TerminalColor;
-    use crate::terminal::width::Width;
+    use crate::term::bg::TerminalBg;
+    use crate::term::color::TerminalColor;
+    use crate::term::width::Width;
 
     fn owned_lines(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| String::from(*line)).collect()

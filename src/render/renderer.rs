@@ -1,7 +1,7 @@
 use std::cmp;
-use std::io;
 use std::io::Write;
 
+use crate::arc_error::ArcResult;
 use crate::diff::model::DiffOutput;
 use crate::diff::view::DiffView;
 use crate::diff::view::FileHeaderSpan;
@@ -11,14 +11,10 @@ use crate::render::anchor::LinePos;
 use crate::render::anchor::ScrollAnchor;
 use crate::render::bar::StatusBar;
 use crate::render::bar::compose_screen;
-use crate::render::frame::Frame;
-use crate::render::frame::FrameRow;
-use crate::render::frame_renderer::FrameRenderer;
 use crate::render::layout::ViewLayout;
 use crate::render::layout::content_capacity;
 use crate::render::layout::content_height;
 use crate::render::layout::viewport_ruler;
-use crate::render::lines_with_wrapped_row_count::LinesWithWrappedRowCount;
 use crate::render::pin::PinLayout;
 use crate::render::wrap::Highlight;
 use crate::render::wrap::line_byte_len;
@@ -27,16 +23,21 @@ use crate::render::wrap::visual_row_offset_for_byte;
 use crate::render::wrap::visual_rows_in_range;
 use crate::render::wrap::wrapped_row_of_pos;
 use crate::render::wrapped_row::WrappedRow;
-use crate::terminal::bg::TerminalBg;
-use crate::terminal::line::Line;
-use crate::terminal::line::compile_search;
-use crate::terminal::size::Size;
+use crate::search::find::compile_search;
+use crate::term::bg::TerminalBg;
+use crate::term::color::TerminalColor;
+use crate::term::fullscreen::frame::Frame;
+use crate::term::fullscreen::frame::FrameRow;
+use crate::term::fullscreen::frame_renderer::FrameRenderer;
+use crate::term::fullscreen::wrapped_lines::WrappedLines;
+use crate::term::line::Line;
+use crate::term::size::Size;
 
 /// Scrollable styled view of parsed lines.
 pub(crate) struct Renderer {
     /// Top of the viewport in original-line coordinates.
     pos: LinePos,
-    lines: LinesWithWrappedRowCount,
+    lines: WrappedLines,
     terminal_bg: TerminalBg,
     /// Compiled search regex whose matches are drawn with a search highlight.
     highlight: Option<Highlight>,
@@ -47,18 +48,22 @@ pub(crate) struct Renderer {
     file_headers: Vec<FileHeaderSpan>,
     /// File identity for each entry in `file_headers`.
     file_keys: Vec<FileKey>,
+    /// Inclusive line range whose visual rows fill to end-of-line with a
+    /// background color (used for selected smartlog commit rows).
+    fill_eol: Option<(usize, usize, TerminalColor)>,
 }
 
 impl Renderer {
     pub(crate) fn new(terminal_bg: TerminalBg, size: Size) -> Renderer {
         Renderer {
             pos: LinePos::default(),
-            lines: LinesWithWrappedRowCount::new(Vec::new(), size.width),
+            lines: WrappedLines::new(Vec::new(), size.width),
             terminal_bg,
             highlight: None,
             size,
             file_headers: Vec::new(),
             file_keys: Vec::new(),
+            fill_eol: None,
         }
     }
 
@@ -97,10 +102,15 @@ impl Renderer {
         self.terminal_bg
     }
 
+    pub(crate) fn set_fill_eol(&mut self, fill_eol: Option<(usize, usize, TerminalColor)>) {
+        self.fill_eol = fill_eol;
+    }
+
     pub(crate) fn set_lines(&mut self, lines: Vec<Line>) {
         self.file_headers = Vec::new();
         self.file_keys = Vec::new();
-        self.lines = LinesWithWrappedRowCount::new(lines, self.size.width);
+        self.fill_eol = None;
+        self.lines = WrappedLines::new(lines, self.size.width);
         self.clamp_pos_to_lines();
         let top = self.viewport_top_row();
         self.set_top_row(top);
@@ -115,7 +125,8 @@ impl Renderer {
         let view = DiffView::from_output(output, context);
         self.file_headers = view.headers;
         self.file_keys = view.keys;
-        self.lines = LinesWithWrappedRowCount::new(view.lines, self.size.width);
+        self.fill_eol = None;
+        self.lines = WrappedLines::new(view.lines, self.size.width);
         self.pos = self.pos_for_anchor(&anchor);
         self.clamp_pos_to_lines();
         let top = self.viewport_top_row();
@@ -188,12 +199,16 @@ impl Renderer {
         self.set_top_row(top);
     }
 
+    fn visual_row_of_line(&self, line_idx: usize) -> WrappedRow {
+        WrappedRow::try_from(self.lines.visual_row_of_line(line_idx)).unwrap_or(WrappedRow::MAX)
+    }
+
     pub(crate) fn scroll_to_line(&mut self, line_idx: usize) {
         if self.lines.is_empty() {
             return;
         }
         let line_idx = cmp::min(line_idx, self.lines.len().saturating_sub(1));
-        self.set_top_row(self.lines.visual_row_of_line(line_idx));
+        self.set_top_row(self.visual_row_of_line(line_idx));
     }
 
     /// Scroll the diff so file `index` (into the header list) is at the
@@ -233,10 +248,10 @@ impl Renderer {
         let max_line = self.lines.len() - 1;
         let first_line = cmp::min(first_line, max_line);
         let last_line = cmp::min(cmp::max(last_line, first_line), max_line);
-        let first_row = self.lines.visual_row_of_line(first_line);
-        let last_count = cmp::max(self.lines.row_count(last_line), WrappedRow(1));
+        let first_row = self.visual_row_of_line(first_line);
+        let last_count = WrappedRow::try_from(cmp::max(self.lines.row_count(last_line), 1))
+            .unwrap_or(WrappedRow::MAX);
         let last_row = self
-            .lines
             .visual_row_of_line(last_line)
             .saturating_add(last_count.saturating_sub(WrappedRow(1)));
         let layout = self.view_layout();
@@ -257,7 +272,7 @@ impl Renderer {
     }
 
     pub(crate) fn scroll_to_match(&mut self, line_idx: usize, byte_start: usize) {
-        let base = self.lines.visual_row_of_line(line_idx);
+        let base = self.visual_row_of_line(line_idx);
         let offset = match self.lines.get(line_idx) {
             Some(line) => visual_row_offset_for_byte(line, self.size.width, byte_start),
             None => WrappedRow(0),
@@ -313,14 +328,13 @@ impl Renderer {
         let start = cmp::min(layout.content_start.as_usize(), total);
         let end = cmp::min(start.saturating_add(layout.content_rows as usize), total);
         if end == 0 {
-            return self.lines.line_at_visual_row(layout.content_start);
+            return self.lines.line_at_row(layout.content_start.as_usize());
         }
-        let last = WrappedRow::try_from(end - 1).unwrap_or(WrappedRow::MAX);
-        self.lines.line_at_visual_row(last)
+        self.lines.line_at_row(end - 1)
     }
 
     #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) fn draw(&self, out: &mut impl Write, frames: &mut FrameRenderer) -> io::Result<()> {
+    pub(crate) fn draw(&self, out: &mut impl Write, frames: &mut FrameRenderer) -> ArcResult<()> {
         self.draw_with(out, frames, StatusBar::EMPTY, &[])
     }
 
@@ -331,7 +345,7 @@ impl Renderer {
         frames: &mut FrameRenderer,
         bar: StatusBar<'_>,
         overlay: &[FrameRow],
-    ) -> io::Result<()> {
+    ) -> ArcResult<()> {
         let frame = self.compose_frame(bar, overlay);
         frames.render(out, frame)
     }
@@ -391,11 +405,12 @@ impl Renderer {
         let mut rows = Vec::new();
         if layout.pin_rows > 0 {
             if let Some(header) = layout.pin_header {
-                let header_start = self.lines.visual_row_of_line(header.start);
+                let header_start = self.visual_row_of_line(header.start);
                 let header_end = header_start.saturating_add(WrappedRow(layout.pin_rows));
                 rows = visual_rows_in_range(
                     &self.lines,
                     self.highlight.as_ref(),
+                    self.fill_eol,
                     self.terminal_bg,
                     header_start,
                     header_end,
@@ -408,6 +423,7 @@ impl Renderer {
         let content = visual_rows_in_range(
             &self.lines,
             self.highlight.as_ref(),
+            self.fill_eol,
             self.terminal_bg,
             layout.content_start,
             content_end,

@@ -9,11 +9,13 @@ use tokio::time::Instant;
 use tokio::time::Interval;
 use tokio::time::MissedTickBehavior;
 
+use crate::arc_error;
+use crate::arc_error::ArcResult;
 use crate::diff::model::DiffOutput;
 use crate::repo::pr_status::actor::PR_STATUS_REFRESH;
 use crate::repo::pr_status::actor::PrStatusBatch;
 use crate::repo::sl::smartlog_actor::SmartlogPollMsg;
-use crate::terminal::key_reader::KeyReader;
+use crate::term::key_reader::KeyReader;
 
 /// Unified event stream for the pager event loop.
 pub(crate) enum AppEvent {
@@ -67,7 +69,7 @@ impl EventSource {
     }
 
     /// Wait for the next event from any source.
-    pub(crate) async fn next(&mut self) -> anyhow::Result<AppEvent> {
+    pub(crate) async fn next(&mut self) -> ArcResult<AppEvent> {
         loop {
             tokio::select! {
                 msg = self.output_rx.recv() => {
@@ -97,7 +99,7 @@ impl EventSource {
                 }
                 event = self.keys.recv() => {
                     let Some(event) = event else {
-                        anyhow::bail!("key reader stopped");
+                        return Err(arc_error!("key reader stopped"));
                     };
                     if let Some(app_event) = from_terminal_event(event?) {
                         return Ok(app_event);
@@ -109,7 +111,7 @@ impl EventSource {
 
     /// Take the next already-queued event without blocking, or `None` if
     /// all sources are idle.
-    pub(crate) async fn try_next(&mut self) -> anyhow::Result<Option<AppEvent>> {
+    pub(crate) async fn try_next(&mut self) -> ArcResult<Option<AppEvent>> {
         match self.output_rx.try_recv() {
             Ok(output) => return Ok(Some(AppEvent::Output(output))),
             Err(TryRecvError::Disconnected) => return Ok(Some(AppEvent::CaptureClosed)),
@@ -128,7 +130,7 @@ impl EventSource {
                 biased;
                 event = self.keys.recv() => {
                     let Some(event) = event else {
-                        anyhow::bail!("key reader stopped");
+                        return Err(arc_error!("key reader stopped"));
                     };
                     if let Some(app_event) = from_terminal_event(event?) {
                         return Ok(Some(app_event));

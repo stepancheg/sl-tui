@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
-use anyhow::bail;
-
+use crate::arc_error;
+use crate::arc_error::ArcResult;
 use crate::repo::git::GitDirs;
 use crate::repo::git::resolve_gitfile;
 use crate::repo::repo::DiffTool;
@@ -50,7 +50,7 @@ impl RepoMeta {
     ///
     /// Sapling is preferred when `.sl` or `.git/sl` (or a worktree's common `sl`)
     /// exists; otherwise plain Git is selected.
-    pub(crate) fn discover_in(start: &Path) -> anyhow::Result<RepoMeta> {
+    pub(crate) fn discover_in(start: &Path) -> ArcResult<RepoMeta> {
         for dir in start.ancestors() {
             let dot_sl = dir.join(".sl");
             if dot_sl.is_dir() {
@@ -101,7 +101,7 @@ impl RepoMeta {
                 return Ok(RepoMeta::Git(git));
             }
         }
-        bail!("not an sl or git repository")
+        Err(arc_error!("not an sl or git repository"))
     }
 
     pub(crate) fn tool(&self) -> DiffTool {

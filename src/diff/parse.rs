@@ -6,7 +6,7 @@ use crate::diff::model::Hunk;
 use crate::diff::model::HunkLine;
 use crate::diff::model::HunkLineKind;
 use crate::diff::model::Segment;
-use crate::terminal::esc::strip_esc;
+use crate::term::esc::strip_esc;
 
 /// Parse raw command output into file diffs.
 ///

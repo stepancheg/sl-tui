@@ -6,10 +6,11 @@ use std::os::fd::OwnedFd;
 use std::process;
 use std::process::Stdio;
 
-use anyhow::anyhow;
 use tokio::net::unix::pipe;
 use tokio::process::Child;
 
+use crate::arc_error;
+use crate::arc_error::ArcResult;
 use crate::util::notify_pair::NotifyRx;
 
 /// Result of a capture that may be cut short by `interrupt`.
@@ -27,7 +28,7 @@ pub(crate) enum CaptureOutcome {
 pub(crate) async fn capture_command_output_interruptible(
     command: &[String],
     interrupt: Option<&NotifyRx>,
-) -> anyhow::Result<CaptureOutcome> {
+) -> ArcResult<CaptureOutcome> {
     capture_interruptible(command, interrupt, true).await
 }
 
@@ -36,7 +37,7 @@ pub(crate) async fn capture_command_output_interruptible(
 pub(crate) async fn capture_stdout_interruptible(
     command: &[String],
     interrupt: Option<&NotifyRx>,
-) -> anyhow::Result<CaptureOutcome> {
+) -> ArcResult<CaptureOutcome> {
     capture_interruptible(command, interrupt, false).await
 }
 
@@ -44,9 +45,9 @@ async fn capture_interruptible(
     command: &[String],
     interrupt: Option<&NotifyRx>,
     combine_stderr: bool,
-) -> anyhow::Result<CaptureOutcome> {
+) -> ArcResult<CaptureOutcome> {
     let Some((program, args)) = command.split_first() else {
-        return Err(anyhow!("empty command"));
+        return Err(arc_error!("empty command"));
     };
     // One pipe for stdout (and stderr when combined): the kernel keeps
     // write order.
@@ -137,11 +138,7 @@ enum ReadReady {
 }
 
 /// Read while tokio still considers the pipe readable.
-fn read_ready(
-    reader: &pipe::Receiver,
-    buf: &mut [u8],
-    out: &mut Vec<u8>,
-) -> anyhow::Result<ReadReady> {
+fn read_ready(reader: &pipe::Receiver, buf: &mut [u8], out: &mut Vec<u8>) -> ArcResult<ReadReady> {
     loop {
         match reader.try_read(buf) {
             Ok(0) => return Ok(ReadReady::Eof),
@@ -153,7 +150,7 @@ fn read_ready(
 }
 
 /// Append bytes already buffered on `reader`. Stop at EOF or when a read would block.
-fn drain_nonblocking(reader: pipe::Receiver, out: &mut Vec<u8>) -> anyhow::Result<()> {
+fn drain_nonblocking(reader: pipe::Receiver, out: &mut Vec<u8>) -> ArcResult<()> {
     // Deregister the tokio pipe and read the underlying fd. A grandchild
     // may still hold the write end, so this must not block for EOF.
     // into_nonblocking_fd deregisters the pipe and returns the fd still
@@ -197,18 +194,19 @@ mod tests {
     use std::process;
     use std::time::Duration;
 
-    use anyhow::anyhow;
     use tokio::net::unix::pipe;
 
+    use crate::arc_error;
+    use crate::arc_error::ArcResult;
     use crate::capture::exec::CaptureOutcome;
     use crate::capture::exec::capture_command_output_interruptible;
     use crate::capture::exec::drain_nonblocking;
     use crate::util::notify_pair::NotifyTx;
 
-    async fn capture_command_output(command: &[String]) -> anyhow::Result<Vec<u8>> {
+    async fn capture_command_output(command: &[String]) -> ArcResult<Vec<u8>> {
         match capture_command_output_interruptible(command, None).await? {
             CaptureOutcome::Done { bytes, .. } => Ok(bytes),
-            CaptureOutcome::Interrupted => Err(anyhow!("capture interrupted")),
+            CaptureOutcome::Interrupted => Err(arc_error!("capture interrupted")),
         }
     }
 

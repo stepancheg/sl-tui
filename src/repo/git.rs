@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
-use anyhow::anyhow;
-use anyhow::bail;
+use crate::arc_error;
+use crate::arc_error::ArcResult;
 
 /// Metadata directories for a Git repository (`git rev-parse --git-dir`
 /// and `--git-common-dir`).
@@ -19,20 +19,20 @@ pub(crate) struct GitDirs {
 }
 
 /// Parse a `.git` file (worktree or submodule) into its gitdir and commondir.
-pub(crate) fn resolve_gitfile(gitfile: &Path) -> anyhow::Result<GitDirs> {
+pub(crate) fn resolve_gitfile(gitfile: &Path) -> ArcResult<GitDirs> {
     let text = fs::read_to_string(gitfile)?;
     let Some(line) = text.lines().next() else {
-        bail!("empty .git file");
+        return Err(arc_error!("empty .git file"));
     };
     let Some(rest) = line.strip_prefix("gitdir:") else {
-        bail!("malformed .git file");
+        return Err(arc_error!("malformed .git file"));
     };
     let gitdir_raw = Path::new(rest.trim());
     let git_dir = if gitdir_raw.is_absolute() {
         gitdir_raw.to_path_buf()
     } else {
         let Some(parent) = gitfile.parent() else {
-            return Err(anyhow!("gitdir path has no parent"));
+            return Err(arc_error!("gitdir path has no parent"));
         };
         parent.join(gitdir_raw)
     };

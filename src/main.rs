@@ -1,3 +1,6 @@
+#![deny(unreachable_pub)]
+
+pub(crate) mod arc_error;
 mod capture;
 mod cli;
 mod command;
@@ -9,12 +12,11 @@ mod render;
 mod repo;
 mod search;
 mod smartlog;
-mod terminal;
+pub(crate) mod term;
 mod theme;
 mod util;
 
 use std::cmp;
-use std::panic;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -22,6 +24,7 @@ use clap::Parser;
 use tokio::sync::mpsc;
 use tokio_util::task::AbortOnDropHandle;
 
+use crate::arc_error::ArcResult;
 use crate::capture::spec::CaptureSpec;
 use crate::capture::worker::capture_command_output_loop;
 use crate::cli::Args;
@@ -36,23 +39,15 @@ use crate::repo::repo::MAX_CONTEXT;
 use crate::repo::repo::diff_tool;
 use crate::repo::sl::smartlog_actor::SmartlogActor;
 use crate::search::history::store::History;
-use crate::terminal::bg::query_terminal_bg;
-use crate::terminal::guard::TerminalGuard;
-use crate::terminal::guard::restore_terminal;
-use crate::terminal::key_reader::KeyReader;
-use crate::terminal::size::terminal_size;
+use crate::term::bg::query_terminal_bg;
+use crate::term::guard::TerminalGuard;
+use crate::term::key_reader::KeyReader;
+use crate::term::panic::set_crossterm_panic_handler;
+use crate::term::size::terminal_size;
 use crate::util::notify_pair::NotifyTx;
 
-fn install_panic_hook() {
-    let original = panic::take_hook();
-    panic::set_hook(Box::new(move |info| {
-        restore_terminal();
-        original(info);
-    }));
-}
-
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ArcResult<()> {
     let args = Args::parse();
     let spec = capture_spec(&args)?;
     // Smartlog and `:diff` / `:show` need the repo tool. A PR diff may
@@ -67,7 +62,7 @@ async fn main() -> anyhow::Result<()> {
     let context = cmp::min(initial_context(&args), MAX_CONTEXT);
     let history = History::load_from_home().await;
 
-    install_panic_hook();
+    set_crossterm_panic_handler();
     // Query before running the initial command or entering raw mode so
     // queued user keypresses do not interfere with the OSC 11 response.
     let terminal_bg = query_terminal_bg();
@@ -87,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     };
 
-    let _guard = TerminalGuard::enter_alt_mode()?;
+    let mut guard = TerminalGuard::enter_alt_mode()?;
     let size = terminal_size()?;
 
     // One reader thread: crossterm events must not be polled concurrently.
@@ -109,6 +104,7 @@ async fn main() -> anyhow::Result<()> {
         smartlog,
     )
     .run(
+        &mut guard,
         first_lines,
         output_rx,
         keys,

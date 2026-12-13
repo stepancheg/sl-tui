@@ -20,7 +20,7 @@ use crate::event_loop::mode::KeyResult;
 use crate::event_loop::mode::Mode;
 use crate::event_loop::smartlog::open_smartlog;
 use crate::render::renderer::Renderer;
-use crate::terminal::width::Width;
+use crate::term::width::Width;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FileListScroll {

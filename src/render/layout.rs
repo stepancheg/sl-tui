@@ -2,7 +2,7 @@ use std::cmp;
 
 use crate::diff::view::FileHeaderSpan;
 use crate::render::wrapped_row::WrappedRow;
-use crate::terminal::height::Height;
+use crate::term::height::Height;
 
 /// Rows available for command output. The last terminal row is the status bar.
 pub(crate) fn content_height(terminal_height: Height) -> u32 {

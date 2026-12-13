@@ -1,14 +1,13 @@
 use std::cmp;
 
-use crate::render::cursor::FrameCursor;
-use crate::render::frame::Frame;
-use crate::render::frame::FrameRow;
-use crate::terminal::bg::TerminalBg;
-use crate::terminal::size::Size;
-use crate::terminal::span::Span;
-use crate::terminal::style::Style;
-use crate::terminal::terminal_str::string::TerminalString;
-use crate::terminal::width::Width;
+use crate::term::bg::TerminalBg;
+use crate::term::fullscreen::frame::Frame;
+use crate::term::fullscreen::frame::FrameCursor;
+use crate::term::fullscreen::frame::FrameRow;
+use crate::term::line::Line;
+use crate::term::size::Size;
+use crate::term::style::Style;
+use crate::term::width::Width;
 use crate::theme::row_highlight;
 
 /// Caller-supplied content for the bottom bar. The pager fills in the
@@ -176,17 +175,7 @@ fn bottom_bar_row(terminal_bg: TerminalBg, width: Width, left: &str, right: &str
     text.push_str(&right);
     let mut style = Style::default();
     style.bg = Some(row_highlight(terminal_bg));
-    let mut spans = Vec::new();
-    spans.push(Span {
-        style,
-        content: TerminalString::sanitize(text),
-        link: None,
-    });
-    FrameRow {
-        spans,
-        wraps_to_next: false,
-        fill_eol: false,
-    }
+    FrameRow::plain(Line::from_styled(&text, style))
 }
 
 fn frame_cursor_at(size: Size, caret: u32, show_cursor: bool) -> FrameCursor {

@@ -20,7 +20,7 @@ use crate::repo::forge::Forge;
 use crate::repo::forge::detect_forge;
 use crate::repo::repo::DiffTool;
 use crate::search::prompt::PromptOutcome;
-use crate::terminal::line::Line;
+use crate::term::line::Line;
 use crate::theme::DIFF_NOTE_STYLE;
 
 pub(crate) fn begin_command(el: &mut EventLoop, back: CommandBack) -> KeyResult {

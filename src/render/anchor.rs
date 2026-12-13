@@ -3,7 +3,7 @@ use std::cmp;
 use crate::diff::view::FileHeaderSpan;
 use crate::diff::view::FileKey;
 use crate::diff::view::file_header_index;
-use crate::terminal::line::Line;
+use crate::term::line::Line;
 
 /// Place in the original `\n`-separated lines, before wrapping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

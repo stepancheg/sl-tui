@@ -1,0 +1,115 @@
+status: Internal, message: "h2 protocol error: http2 error", details: [], metadata: MetadataMap { headers: {} }
+
+Caused by:
+    0: transport error
+    1: http2 error
+    2: stream error detected: unspecific protocol error detected
+
+Stack backtrace:
+   0: std::backtrace_rs::backtrace::libunwind::trace
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/../../backtrace/src/backtrace/libunwind.rs:117:9
+   1: std::backtrace_rs::backtrace::trace_unsynchronized
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/../../backtrace/src/backtrace/mod.rs:66:14
+   2: std::backtrace::Backtrace::create
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/backtrace.rs:331:13
+   3: anyhow::error::<impl core::convert::From<E> for anyhow::Error>::from
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anyhow-1.0.98/src/backtrace.rs:27:14
+   4: <core::result::Result<T,F> as core::ops::try_trait::FromResidual<core::result::Result<core::convert::Infallible,E>>>::from_residual
+             at /Users/st/.rustup/toolchains/1.86.0-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs:2014:27
+   5: xai_hades_e2e_test::worker_client::WorkerClientW::op::{{closure}}
+             at ./src/worker_client.rs:22:20
+   6: xai_hades_e2e_test::worker_client::WorkerClientW::session_start::{{closure}}
+             at ./src/worker_client.rs:69:14
+   7: xai_hades_e2e_test::worker::test_millicpu_reserve::{{closure}}
+             at ./src/worker.rs:221:10
+   8: <core::pin::Pin<P> as core::future::future::Future>::poll
+             at /Users/st/.rustup/toolchains/1.86.0-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/future/future.rs:124:9
+   9: <core::pin::Pin<P> as core::future::future::Future>::poll
+             at /Users/st/.rustup/toolchains/1.86.0-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/future/future.rs:124:9
+  10: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}::{{closure}}::{{closure}}
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/scheduler/current_thread/mod.rs:733:54
+  11: tokio::task::coop::with_budget
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/task/coop/mod.rs:167:5
+  12: tokio::task::coop::budget
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/task/coop/mod.rs:133:5
+  13: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}::{{closure}}
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/scheduler/current_thread/mod.rs:733:25
+  14: tokio::runtime::scheduler::current_thread::Context::enter
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/scheduler/current_thread/mod.rs:432:19
+  15: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/scheduler/current_thread/mod.rs:732:36
+  16: tokio::runtime::scheduler::current_thread::CoreGuard::enter::{{closure}}
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/scheduler/current_thread/mod.rs:820:68
+  17: tokio::runtime::context::scoped::Scoped<T>::set
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/context/scoped.rs:40:9
+  18: tokio::runtime::context::set_scheduler::{{closure}}
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/context.rs:180:26
+  19: std::thread::local::LocalKey<T>::try_with
+             at /Users/st/.rustup/toolchains/1.86.0-aarch64-apple-darwin/lib/rustlib/src/rust/library/std/src/thread/local.rs:310:12
+  20: std::thread::local::LocalKey<T>::with
+             at /Users/st/.rustup/toolchains/1.86.0-aarch64-apple-darwin/lib/rustlib/src/rust/library/std/src/thread/local.rs:274:15
+  21: tokio::runtime::context::set_scheduler
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/context.rs:180:9
+  22: tokio::runtime::scheduler::current_thread::CoreGuard::enter
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/scheduler/current_thread/mod.rs:820:27
+  23: tokio::runtime::scheduler::current_thread::CoreGuard::block_on
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/scheduler/current_thread/mod.rs:720:19
+  24: tokio::runtime::scheduler::current_thread::CurrentThread::block_on::{{closure}}
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/scheduler/current_thread/mod.rs:200:28
+  25: tokio::runtime::context::runtime::enter_runtime
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/context/runtime.rs:65:16
+  26: tokio::runtime::scheduler::current_thread::CurrentThread::block_on
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/scheduler/current_thread/mod.rs:188:9
+  27: tokio::runtime::runtime::Runtime::block_on_inner
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/runtime.rs:368:47
+  28: tokio::runtime::runtime::Runtime::block_on
+             at /Users/st/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.44.2/src/runtime/runtime.rs:342:13
+  29: xai_hades_e2e_test::worker::test_millicpu_reserve
+             at ./src/worker.rs:230:5
+  30: xai_hades_e2e_test::worker::test_millicpu_reserve::{{closure}}
+             at ./src/worker.rs:188:37
+  31: core::ops::function::FnOnce::call_once
+             at /Users/st/.rustup/toolchains/1.86.0-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/ops/function.rs:250:5
+  32: core::ops::function::FnOnce::call_once
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/core/src/ops/function.rs:250:5
+  33: test::__rust_begin_short_backtrace
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/test/src/lib.rs:637:18
+  34: test::run_test_in_process::{{closure}}
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/test/src/lib.rs:660:60
+  35: <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/core/src/panic/unwind_safe.rs:272:9
+  36: std::panicking::try::do_call
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/panicking.rs:587:40
+  37: std::panicking::try
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/panicking.rs:550:19
+  38: std::panic::catch_unwind
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/panic.rs:358:14
+  39: test::run_test_in_process
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/test/src/lib.rs:660:27
+  40: test::run_test::{{closure}}
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/test/src/lib.rs:581:43
+  41: test::run_test::{{closure}}
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/test/src/lib.rs:611:41
+  42: std::sys::backtrace::__rust_begin_short_backtrace
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/sys/backtrace.rs:152:18
+  43: std::thread::Builder::spawn_unchecked_::{{closure}}::{{closure}}
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/thread/mod.rs:559:17
+  44: <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/core/src/panic/unwind_safe.rs:272:9
+  45: std::panicking::try::do_call
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/panicking.rs:587:40
+  46: std::panicking::try
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/panicking.rs:550:19
+  47: std::panic::catch_unwind
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/panic.rs:358:14
+  48: std::thread::Builder::spawn_unchecked_::{{closure}}
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/thread/mod.rs:557:30
+  49: core::ops::function::FnOnce::call_once{{vtable.shim}}
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/core/src/ops/function.rs:250:5
+  50: <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/alloc/src/boxed.rs:1976:9
+  51: <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/alloc/src/boxed.rs:1976:9
+  52: std::sys::pal::unix::thread::Thread::new::thread_start
+             at /rustc/05f9846f893b09a1be1fc8560e33fc3c815cfecb/library/std/src/sys/pal/unix/thread.rs:106:17
+  53: __pthread_deallocate

@@ -2,13 +2,13 @@ use std::cmp;
 
 use crate::command::spec::CommandSpec;
 use crate::command::spec::FlagHelp;
-use crate::render::frame::FrameRow;
-use crate::terminal::bg::TerminalBg;
-use crate::terminal::span::Span;
-use crate::terminal::style::Style;
-use crate::terminal::terminal_str::str::TerminalStr;
-use crate::terminal::terminal_str::string::TerminalString;
-use crate::terminal::width::Width;
+use crate::term::bg::TerminalBg;
+use crate::term::fullscreen::frame::FrameRow;
+use crate::term::line::Line;
+use crate::term::span::Span;
+use crate::term::style::Style;
+use crate::term::terminal_str::str::TerminalStr;
+use crate::term::width::Width;
 use crate::theme::DIFF_FILE_HEADER_STYLE;
 use crate::theme::DIFF_NOTE_STYLE;
 use crate::theme::row_highlight;
@@ -107,17 +107,13 @@ fn window_around_selection(total: usize, selected: Option<usize>, budget: usize)
 
 fn separator_row(width: Width) -> FrameRow {
     let cols = usize::try_from(width.0).unwrap_or(0);
-    let mut spans = Vec::new();
-    spans.push(Span {
+    let mut line = Line::new();
+    line.push(Span {
         style: DIFF_NOTE_STYLE,
-        content: TerminalString::from_str_and_width(&"-".repeat(cols), width),
+        content: TerminalStr::unchecked_new(&"-".repeat(cols), width).to_owned(),
         link: None,
     });
-    FrameRow {
-        spans,
-        wraps_to_next: false,
-        fill_eol: false,
-    }
+    FrameRow::plain(line)
 }
 
 fn completion_item_row(
@@ -130,40 +126,43 @@ fn completion_item_row(
     let mut prefix_style = Style::default();
     let mut name_style = DIFF_FILE_HEADER_STYLE;
     let mut desc_style = DIFF_NOTE_STYLE;
-    if selected {
-        let bg = Some(row_highlight(terminal_bg));
-        prefix_style.bg = bg;
-        name_style.bg = bg;
-        desc_style.bg = bg;
-    }
+    let fill_eol = if selected {
+        let bg = row_highlight(terminal_bg);
+        prefix_style.bg = Some(bg);
+        name_style.bg = Some(bg);
+        desc_style.bg = Some(bg);
+        Some(bg)
+    } else {
+        None
+    };
 
-    let mut spans = Vec::new();
+    let mut line = Line::new();
     let mut used = Width(0);
     push_clipped(
-        &mut spans,
+        &mut line,
         &mut used,
         width,
         if selected { "> " } else { "  " },
         prefix_style,
     );
-    push_clipped(&mut spans, &mut used, width, spec.name, name_style);
+    push_clipped(&mut line, &mut used, width, spec.name, name_style);
     let name_pad = max_name.saturating_sub(Width::of_str(spec.name).0);
     if name_pad > 0 {
         let spaces = " ".repeat(usize::try_from(name_pad).unwrap_or(0));
-        push_clipped(&mut spans, &mut used, width, &spaces, prefix_style);
+        push_clipped(&mut line, &mut used, width, &spaces, prefix_style);
     }
-    push_clipped(&mut spans, &mut used, width, "  ", prefix_style);
-    push_clipped(&mut spans, &mut used, width, spec.description, desc_style);
+    push_clipped(&mut line, &mut used, width, "  ", prefix_style);
+    push_clipped(&mut line, &mut used, width, spec.description, desc_style);
 
     if selected && used.0 < width.0 {
         let pad = usize::try_from(width.0 - used.0).unwrap_or(0);
-        push_clipped(&mut spans, &mut used, width, &" ".repeat(pad), prefix_style);
+        push_clipped(&mut line, &mut used, width, &" ".repeat(pad), prefix_style);
     }
 
     FrameRow {
-        spans,
+        line,
         wraps_to_next: false,
-        fill_eol: selected,
+        fill_eol,
     }
 }
 
@@ -172,26 +171,22 @@ fn flag_help_row(flag: FlagHelp, max_flag: u32, width: Width) -> FrameRow {
     let flag_style = DIFF_FILE_HEADER_STYLE;
     let desc_style = DIFF_NOTE_STYLE;
 
-    let mut spans = Vec::new();
+    let mut line = Line::new();
     let mut used = Width(0);
-    push_clipped(&mut spans, &mut used, width, "    ", prefix_style);
-    push_clipped(&mut spans, &mut used, width, flag.flag, flag_style);
+    push_clipped(&mut line, &mut used, width, "    ", prefix_style);
+    push_clipped(&mut line, &mut used, width, flag.flag, flag_style);
     let pad = max_flag.saturating_sub(Width::of_str(flag.flag).0);
     if pad > 0 {
         let spaces = " ".repeat(usize::try_from(pad).unwrap_or(0));
-        push_clipped(&mut spans, &mut used, width, &spaces, prefix_style);
+        push_clipped(&mut line, &mut used, width, &spaces, prefix_style);
     }
-    push_clipped(&mut spans, &mut used, width, "  ", prefix_style);
-    push_clipped(&mut spans, &mut used, width, flag.description, desc_style);
+    push_clipped(&mut line, &mut used, width, "  ", prefix_style);
+    push_clipped(&mut line, &mut used, width, flag.description, desc_style);
 
-    FrameRow {
-        spans,
-        wraps_to_next: false,
-        fill_eol: false,
-    }
+    FrameRow::plain(line)
 }
 
-fn push_clipped(spans: &mut Vec<Span>, used: &mut Width, limit: Width, text: &str, style: Style) {
+fn push_clipped(line: &mut Line, used: &mut Width, limit: Width, text: &str, style: Style) {
     if used.0 >= limit.0 || text.is_empty() {
         return;
     }
@@ -211,17 +206,9 @@ fn push_clipped(spans: &mut Vec<Span>, used: &mut Width, limit: Width, text: &st
     }
     let out_width = Width(taken);
     *used += out_width;
-    match spans.last_mut() {
-        Some(last) if last.style == style && last.link.is_none() => {
-            last.content
-                .push_str(TerminalStr::unchecked_new(&out, out_width));
-        }
-        _ => {
-            spans.push(Span {
-                style,
-                content: TerminalString::from_str_and_width(&out, out_width),
-                link: None,
-            });
-        }
-    }
+    line.push(Span {
+        style,
+        content: TerminalStr::unchecked_new(&out, out_width).to_owned(),
+        link: None,
+    });
 }

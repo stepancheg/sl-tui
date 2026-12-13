@@ -11,7 +11,7 @@ use crate::search::state::INVALID_PATTERN;
 use crate::search::state::NO_PREVIOUS_SEARCH;
 use crate::search::state::PATTERN_NOT_FOUND;
 use crate::search::state::is_case_mode_status;
-use crate::terminal::size::Size;
+use crate::term::size::Size;
 use crate::util::mark::NOT_SET;
 
 #[derive(Clone, Copy)]

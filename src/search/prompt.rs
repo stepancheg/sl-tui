@@ -4,7 +4,7 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 
-use crate::terminal::width::Width;
+use crate::term::width::Width;
 
 pub(crate) struct Prompt {
     prefix: char,
@@ -293,8 +293,6 @@ fn next_char_boundary(s: &str, index: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU16;
-
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
     use crossterm::event::KeyEventKind;
@@ -305,18 +303,15 @@ mod tests {
     use crate::render::renderer::Renderer;
     use crate::search::prompt::Prompt;
     use crate::search::prompt::PromptOutcome;
-    use crate::terminal::bg::TerminalBg;
-    use crate::terminal::height::Height;
-    use crate::terminal::parse::parse_command_output;
-    use crate::terminal::size::Size;
-    use crate::terminal::width::Width;
+    use crate::term::bg::TerminalBg;
+    use crate::term::height::Height;
+    use crate::term::parse::parse_command_output;
+    use crate::term::size::Size;
+    use crate::term::test_vt::new_parser;
+    use crate::term::width::Width;
 
     fn vt_parser(rows: u16, cols: u16) -> vt100::Parser {
-        vt100::Parser::new(
-            NonZeroU16::new(rows).unwrap(),
-            NonZeroU16::new(cols).unwrap(),
-            0,
-        )
+        new_parser(rows, cols, 0)
     }
 
     fn size(width: u32, height: u32) -> Size {
@@ -339,7 +334,7 @@ mod tests {
     fn test_status_bar_shows_prompt() {
         let size = size(10, 3);
         let mut renderer = Renderer::new(TerminalBg::Dark, size);
-        let mut prev = crate::render::frame_renderer::FrameRenderer::new();
+        let mut prev = crate::term::fullscreen::frame_renderer::FrameRenderer::new();
         renderer.set_lines(parse_command_output(b"a\nb\nc\nd\n"));
         let mut buf = Vec::new();
         renderer

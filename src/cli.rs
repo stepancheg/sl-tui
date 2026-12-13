@@ -1,3 +1,5 @@
+use crate::arc_error;
+use crate::arc_error::ArcResult;
 use crate::capture::spec::CaptureSpec;
 use crate::event_loop::event_loop::StartView;
 use crate::interval_arg::IntervalArg;
@@ -142,7 +144,7 @@ struct DiffCommand {
     context: u32,
 }
 
-pub(crate) fn start_view(args: &Args, tool: Option<DiffTool>) -> anyhow::Result<StartView> {
+pub(crate) fn start_view(args: &Args, tool: Option<DiffTool>) -> ArcResult<StartView> {
     match &args.command {
         None => match tool {
             // No subcommand behaves as `sl`. A git-only repository
@@ -153,8 +155,8 @@ pub(crate) fn start_view(args: &Args, tool: Option<DiffTool>) -> anyhow::Result<
         },
         Some(Command::Sl(_)) => match tool {
             Some(DiffTool::Sl) => Ok(StartView::Tree),
-            Some(DiffTool::Git) => anyhow::bail!("sl requires a Sapling repository"),
-            None => anyhow::bail!("sl requires a Sapling repository"),
+            Some(DiffTool::Git) => Err(arc_error!("sl requires a Sapling repository")),
+            None => Err(arc_error!("sl requires a Sapling repository")),
         },
         Some(Command::Diff(diff)) => {
             if diff.stat {
@@ -185,11 +187,11 @@ pub(crate) fn initial_context(args: &Args) -> u32 {
 }
 
 /// Revision for `show`: `-r REV`, or a positional REV, or `.`.
-fn show_revision(show: &ShowCommand) -> anyhow::Result<String> {
+fn show_revision(show: &ShowCommand) -> ArcResult<String> {
     match (&show.rev, &show.rev_pos) {
-        (Some(_), Some(_)) => {
-            anyhow::bail!("show: pass the revision with -r or as an argument, not both")
-        }
+        (Some(_), Some(_)) => Err(arc_error!(
+            "show: pass the revision with -r or as an argument, not both"
+        )),
         (Some(rev), None) => Ok(rev.clone()),
         (None, Some(rev)) => Ok(rev.clone()),
         (None, None) => Ok(String::from(".")),
@@ -198,7 +200,7 @@ fn show_revision(show: &ShowCommand) -> anyhow::Result<String> {
 
 /// PR diffs do not need a local repository. A working-copy or commit
 /// diff does, and that is when the sl/git tool is resolved.
-pub(crate) fn capture_spec(args: &Args) -> anyhow::Result<CaptureSpec> {
+pub(crate) fn capture_spec(args: &Args) -> ArcResult<CaptureSpec> {
     let diff = match &args.command {
         Some(Command::Diff(diff)) => Some(diff),
         Some(Command::Show(_)) => None,
