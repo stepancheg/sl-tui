@@ -399,6 +399,18 @@ impl SmartlogState {
             self.sync(renderer, width, true);
         }
     }
+
+    /// Move selection to the current commit (`@`) and scroll it into view.
+    fn jump_to_current(&mut self, renderer: &mut Renderer, width: Width) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let Some(index) = current_commit_index(view) else {
+            return;
+        };
+        self.sel = SmartlogSelection::at(view, index);
+        self.sync(renderer, width, true);
+    }
 }
 
 pub(crate) async fn open_smartlog(el: &mut EventLoop) -> KeyResult {
@@ -515,14 +527,21 @@ pub(crate) async fn on_smartlog_key(el: &mut EventLoop, key: KeyEvent) -> KeyRes
     if key.code == KeyCode::Enter {
         return apply_smartlog_selection(el, SmartlogOpen::Enter);
     }
-    // `c` / `v` open -c / -r for the selected commit. `r` stays refresh.
-    if !key.modifiers.contains(KeyModifiers::CONTROL) {
+    // `c` / `v` open -c / -r for the selected commit; `@` jumps to `@`.
+    // `r` stays refresh.
+    if !key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT)
+    {
         match key.code {
             KeyCode::Char('c') | KeyCode::Char('C') => {
                 return apply_smartlog_selection(el, SmartlogOpen::Change);
             }
             KeyCode::Char('v') | KeyCode::Char('V') => {
                 return apply_smartlog_selection(el, SmartlogOpen::Rev);
+            }
+            KeyCode::Char('@') => {
+                el.smartlog
+                    .jump_to_current(&mut el.help_renderer, el.size.width);
+                return KeyResult::Continue;
             }
             _ => {}
         }

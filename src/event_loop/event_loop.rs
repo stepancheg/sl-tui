@@ -490,6 +490,8 @@ mod tests {
     use crate::repo::forge::Forge;
     use crate::repo::repo::DiffTool;
     use crate::repo::sl::smartlog::SmartlogCommit;
+    use crate::repo::sl::smartlog::SmartlogRow;
+    use crate::repo::sl::smartlog::SmartlogRowKind;
     use crate::repo::sl::smartlog::SmartlogView;
     use crate::repo::sl::smartlog_actor::SmartlogPollControl;
     use crate::search::history::store::History;
@@ -865,6 +867,98 @@ mod tests {
             Some("land requires an Origin repository"),
             h.el.status_error.as_deref()
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_smartlog_at_key_selects_and_scrolls_to_current_commit() {
+        let mut h = Harness::new(b"");
+
+        let make_view = |current_index: Option<usize>| {
+            let mut commits = Vec::new();
+            let mut rows = Vec::new();
+            for i in 0..10 {
+                let is_cur = current_index == Some(i);
+                commits.push(SmartlogCommit {
+                    node: CommitDigest(format!("commit{i}")),
+                    parents: Vec::new(),
+                    phase: String::from("draft"),
+                    bookmarks: Vec::new(),
+                    desc: format!("subject {i}"),
+                    github_pr: None,
+                    author: String::from("st"),
+                    date_unix: TimestampsSecs(0),
+                    current: is_cur,
+                });
+                rows.push(SmartlogRow {
+                    commit: Some(i),
+                    graph: String::from(if is_cur { "@  " } else { "o  " }),
+                    kind: SmartlogRowKind::Header,
+                });
+                rows.push(SmartlogRow {
+                    commit: Some(i),
+                    graph: String::from("│  "),
+                    kind: SmartlogRowKind::Desc,
+                });
+                rows.push(SmartlogRow {
+                    commit: None,
+                    graph: String::from("│"),
+                    kind: SmartlogRowKind::Edge,
+                });
+            }
+            SmartlogView {
+                commits,
+                rows,
+                forge: None,
+            }
+        };
+
+        async fn press_at(el: &mut EventLoop) -> KeyResult {
+            let key = KeyEvent {
+                code: KeyCode::Char('@'),
+                modifiers: KeyModifiers::SHIFT,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            };
+            el.on_key(key).await
+        }
+
+        h.el.mode = Mode::Smartlog;
+        h.el.smartlog.set_view_for_test(make_view(Some(7)), 0);
+        h.el.smartlog
+            .sync(&mut h.el.help_renderer, h.el.size.width, true);
+        // Commit 7 occupies rows 21..=22, off-screen for the 12-row viewport.
+        assert_eq!(0, h.el.help_renderer.top_line_index());
+        assert_eq!(true, h.el.help_renderer.bottom_line_index() < 21);
+
+        let res = press_at(&mut h.el).await;
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(
+            Some(String::from("commit7")),
+            h.el.smartlog.selected_commit_rev(false)
+        );
+        assert_eq!(true, h.el.help_renderer.top_line_index() <= 21);
+        assert_eq!(true, h.el.help_renderer.bottom_line_index() >= 22);
+
+        // Scrolling away while `@` stays selected still scrolls back on `@`.
+        h.el.help_renderer.scroll_top();
+        assert_eq!(0, h.el.help_renderer.top_line_index());
+        let res = press_at(&mut h.el).await;
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(true, h.el.help_renderer.top_line_index() <= 21);
+        assert_eq!(true, h.el.help_renderer.bottom_line_index() >= 22);
+
+        // When no commit is marked `@`, pressing `@` is a no-op.
+        h.el.smartlog.set_view_for_test(make_view(None), 1);
+        h.el.smartlog
+            .sync(&mut h.el.help_renderer, h.el.size.width, true);
+        let top_before = h.el.help_renderer.top_line_index();
+        let res = press_at(&mut h.el).await;
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(
+            Some(String::from("commit1")),
+            h.el.smartlog.selected_commit_rev(false)
+        );
+        assert_eq!(top_before, h.el.help_renderer.top_line_index());
     }
 
     #[tokio::test(flavor = "current_thread")]

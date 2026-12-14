@@ -53,6 +53,7 @@ Smartlog (t)
 
   j, k           Select commit
   H, M, L        Select top / middle / bottom commit on page
+  @              Select current commit (@)
   Enter          Open commit (diff -r prev on @)
   c              Open diff -c for commit (. on @)
   v              Open diff -r for commit (. on @)
@@ -173,6 +174,10 @@ mod tests {
         assert_eq!(
             true,
             text.contains("H, M, L        Select top / middle / bottom commit on page")
+        );
+        assert_eq!(
+            true,
+            text.contains("@              Select current commit (@)")
         );
         let command_line = text
             .lines()
