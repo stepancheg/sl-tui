@@ -113,6 +113,7 @@ pub(crate) async fn on_command_key(el: &mut EventLoop, key: KeyEvent) -> KeyResu
 fn open_capture_spec(el: &mut EventLoop, spec: CaptureSpec, stat: bool) -> KeyResult {
     let loading_label = format!("loading {}", spec.mode_status());
     el.capture.set_spec(spec);
+    el.capture.enable();
     el.smartlog.disable_poll();
     el.smartlog.from_files = false;
     el.output.show_loading(&loading_label);

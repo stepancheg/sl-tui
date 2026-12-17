@@ -1,3 +1,26 @@
+/// Pending working-copy changes shown as compact flags (`?`, `M`, `?M`)
+/// on the smartlog status bar.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct WorkingCopyStatus {
+    /// Any tracked working-copy change: modified (`M`), added (`A`),
+    /// removed (`R`), or missing/deleted (`!`).
+    pub(crate) modified: bool,
+    /// Any untracked (`?`) file.
+    pub(crate) untracked: bool,
+}
+
+impl WorkingCopyStatus {
+    /// Compact status-bar indicator (`?`, `M`, or `?M`), or `None` when clean.
+    pub(crate) fn status_note(self) -> Option<&'static str> {
+        match (self.untracked, self.modified) {
+            (true, true) => Some("?M"),
+            (true, false) => Some("?"),
+            (false, true) => Some("M"),
+            (false, false) => None,
+        }
+    }
+}
+
 /// Working-tree or `-r` diff.
 ///
 /// `diff.showfunc=true` puts the enclosing function on the hunk
@@ -77,10 +100,59 @@ pub(crate) fn sl_untracked_command() -> Vec<String> {
     ]
 }
 
+/// List pending working-copy changes (modified, added, removed, deleted,
+/// untracked). Output is NUL-separated `<CODE> <path>` entries relative
+/// to the repository root.
+pub(crate) fn sl_working_copy_status_command() -> Vec<String> {
+    vec![
+        String::from("sl"),
+        String::from("--color=never"),
+        String::from("--pager=never"),
+        String::from("status"),
+        String::from("--modified"),
+        String::from("--added"),
+        String::from("--removed"),
+        String::from("--deleted"),
+        String::from("--unknown"),
+        String::from("--print0"),
+        String::from("--root-relative"),
+    ]
+}
+
+/// Parse NUL-separated `<CODE> <path>` entries from [`sl_working_copy_status_command`].
+///
+/// Modified (`M`), added (`A`), removed (`R`), and missing/deleted (`!`) entries
+/// count as `modified`; unknown (`?`) entries count as `untracked`.
+pub(crate) fn parse_sl_working_copy_status(bytes: &[u8]) -> WorkingCopyStatus {
+    let mut status = WorkingCopyStatus::default();
+    for entry in bytes.split(|&b| b == 0) {
+        let Some(&code) = entry.first() else {
+            continue;
+        };
+        if entry.get(1) != Some(&b' ') {
+            continue;
+        }
+        match code {
+            b'M' | b'A' | b'R' | b'!' => status.modified = true,
+            b'?' => status.untracked = true,
+            _ => {}
+        }
+        if status.modified && status.untracked {
+            break;
+        }
+    }
+    status
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use crate::repo::sl::command::WorkingCopyStatus;
+    use crate::repo::sl::command::parse_sl_working_copy_status;
     use crate::repo::sl::command::sl_commit_diff_command;
     use crate::repo::sl::command::sl_diff_command;
+    use crate::repo::sl::command::sl_working_copy_status_command;
     use crate::repo::test_support::TestRepo;
 
     /// Raw stdout of `sl_commit_diff_command` in a native `.sl` repo.
@@ -219,5 +291,75 @@ fn target() {
             }
         }
         out
+    }
+
+    #[test]
+    fn test_working_copy_status_parsing_and_note() {
+        let clean = parse_sl_working_copy_status(b"");
+        assert_eq!(WorkingCopyStatus::default(), clean);
+        assert_eq!(None, clean.status_note());
+
+        for code in [b"M a.rs\0", b"A b.rs\0", b"R c.rs\0", b"! d.rs\0"] {
+            let status = parse_sl_working_copy_status(code);
+            assert_eq!(
+                WorkingCopyStatus {
+                    modified: true,
+                    untracked: false,
+                },
+                status
+            );
+            assert_eq!(Some("M"), status.status_note());
+        }
+
+        let untracked = parse_sl_working_copy_status(b"? new file\nline.txt\0");
+        assert_eq!(
+            WorkingCopyStatus {
+                modified: false,
+                untracked: true,
+            },
+            untracked
+        );
+        assert_eq!(Some("?"), untracked.status_note());
+
+        let both = parse_sl_working_copy_status(b"A added.rs\0? untracked.rs\0");
+        assert_eq!(
+            WorkingCopyStatus {
+                modified: true,
+                untracked: true,
+            },
+            both
+        );
+        assert_eq!(Some("?M"), both.status_note());
+    }
+
+    #[test]
+    fn test_sl_working_copy_status_command_tracks_added_deleted_modified_and_untracked() {
+        let repo = TestRepo::init_sl();
+        repo.write("a.txt", "one\n");
+        repo.write("b.txt", "two\n");
+        repo.sl_commit("init");
+
+        // Clean repo.
+        let clean = parse_sl_working_copy_status(&repo.run_ok(&sl_working_copy_status_command()));
+        assert_eq!(None, clean.status_note());
+
+        // Untracked only -> ?.
+        repo.write("new.txt", "u\n");
+        let u = parse_sl_working_copy_status(&repo.run_ok(&sl_working_copy_status_command()));
+        assert_eq!(Some("?"), u.status_note());
+
+        // Untracked + added -> ?M.
+        repo.write("added.txt", "a\n");
+        repo.ok("sl", &["add", "added.txt"]);
+        let um = parse_sl_working_copy_status(&repo.run_ok(&sl_working_copy_status_command()));
+        assert_eq!(Some("?M"), um.status_note());
+
+        // Remove untracked and added; delete tracked file on disk (`!`) -> M.
+        fs::remove_file(repo.path().join("new.txt")).unwrap();
+        repo.ok("sl", &["forget", "added.txt"]);
+        fs::remove_file(repo.path().join("added.txt")).unwrap();
+        fs::remove_file(repo.path().join("b.txt")).unwrap();
+        let del = parse_sl_working_copy_status(&repo.run_ok(&sl_working_copy_status_command()));
+        assert_eq!(Some("M"), del.status_note());
     }
 }

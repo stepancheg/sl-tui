@@ -26,6 +26,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::arc_error::ArcResult;
 use crate::capture::spec::CaptureSpec;
+use crate::capture::worker::CaptureControl;
 use crate::capture::worker::capture_command_output_loop;
 use crate::cli::Args;
 use crate::cli::capture_spec;
@@ -33,10 +34,13 @@ use crate::cli::initial_context;
 use crate::cli::start_view;
 use crate::event_loop::capture::CaptureState;
 use crate::event_loop::event_loop::EventLoop;
+use crate::event_loop::event_loop::StartSnapshot;
+use crate::event_loop::event_loop::StartView;
 use crate::event_loop::smartlog::SmartlogState;
 use crate::repo::pr_status::actor::PrStatusActor;
 use crate::repo::repo::MAX_CONTEXT;
 use crate::repo::repo::diff_tool;
+use crate::repo::sl::smartlog::fetch_smartlog;
 use crate::repo::sl::smartlog_actor::SmartlogActor;
 use crate::search::history::store::History;
 use crate::term::bg::query_terminal_bg;
@@ -44,7 +48,6 @@ use crate::term::guard::TerminalGuard;
 use crate::term::key_reader::KeyReader;
 use crate::term::panic::set_crossterm_panic_handler;
 use crate::term::size::terminal_size;
-use crate::util::notify_pair::NotifyTx;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ArcResult<()> {
@@ -68,18 +71,28 @@ async fn main() -> ArcResult<()> {
     let terminal_bg = query_terminal_bg();
 
     // Capture the first snapshot on the primary screen so the alternate
-    // screen is not shown empty while the command runs.
+    // screen is not shown empty while the initial command runs.
+    // Starting in smartlog fetches `sl smartlog` directly without blocking
+    // on a working-copy diff or untracked scan.
     let (output_tx, mut output_rx) = mpsc::channel(1);
-    let (refresh_tx, refresh_rx) = NotifyTx::pair();
+    let (capture_control, capture_active, refresh_rx) =
+        CaptureControl::pair(!matches!(start_view, StartView::Tree));
     let capture_task = AbortOnDropHandle::new(tokio::spawn(capture_command_output_loop(
         Arc::clone(&spec),
         args.interval.as_duration(),
         output_tx,
+        capture_active,
         refresh_rx,
     )));
-    let Some(first_lines) = output_rx.recv().await else {
-        capture_task.await?;
-        return Ok(());
+    let first_snapshot = match start_view {
+        StartView::Tree => StartSnapshot::Smartlog(fetch_smartlog().await?),
+        StartView::Diff | StartView::Stat => {
+            let Some(first_lines) = output_rx.recv().await else {
+                capture_task.await?;
+                return Ok(());
+            };
+            StartSnapshot::Diff(first_lines)
+        }
     };
 
     let mut guard = TerminalGuard::enter_alt_mode()?;
@@ -92,7 +105,7 @@ async fn main() -> ArcResult<()> {
     // UI loop. The handles stay in this scope until `run` returns.
     let smartlog_actor = SmartlogActor::spawn(tool, args.interval.as_duration());
     let pr_status_actor = PrStatusActor::spawn();
-    let capture = CaptureState::new(spec, tool);
+    let capture = CaptureState::new(spec, tool, capture_control);
     let smartlog = SmartlogState::new(smartlog_actor.poll, pr_status_actor.job_tx);
     EventLoop::new(
         terminal_bg,
@@ -105,12 +118,12 @@ async fn main() -> ArcResult<()> {
     )
     .run(
         &mut guard,
-        first_lines,
+        first_snapshot,
         output_rx,
         keys,
-        refresh_tx,
         capture_task,
         smartlog_actor.views_rx,
+        smartlog_actor.status_rx,
         pr_status_actor.result_rx,
     )
     .await

@@ -1,5 +1,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::sync::mpsc::Sender;
@@ -19,13 +21,59 @@ use crate::repo::stamp::RepoMeta;
 use crate::repo::stamp::VcsWaitOutcome;
 use crate::repo::stamp::wait_for_vcs_change;
 use crate::util::notify_pair::NotifyRx;
+use crate::util::notify_pair::NotifyTx;
+
+/// Control handle shared between the UI loop and [`capture_command_output_loop`].
+pub(crate) struct CaptureControl {
+    /// Set when the diff/stat view needs snapshots; cleared while in
+    /// smartlog so working-copy diff scans do not run in the background.
+    active: Arc<AtomicBool>,
+    refresh_tx: NotifyTx,
+}
+
+impl CaptureControl {
+    pub(crate) fn pair(initially_active: bool) -> (CaptureControl, Arc<AtomicBool>, NotifyRx) {
+        let active = Arc::new(AtomicBool::new(initially_active));
+        let (refresh_tx, refresh_rx) = NotifyTx::pair();
+        let control = CaptureControl {
+            active: Arc::clone(&active),
+            refresh_tx,
+        };
+        (control, active, refresh_rx)
+    }
+
+    pub(crate) fn enable(&self) {
+        let was = self.active.swap(true, Ordering::SeqCst);
+        if !was {
+            self.refresh_tx.notify_one();
+        }
+    }
+
+    pub(crate) fn disable(&self) {
+        let was = self.active.swap(false, Ordering::SeqCst);
+        if was {
+            self.refresh_tx.notify_one();
+        }
+    }
+
+    pub(crate) fn refresh(&self) {
+        self.refresh_tx.notify_one();
+    }
+
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+}
 
 /// Capture in a loop, sending each snapshot on `tx`.
 /// `refresh` kills the current command and starts the next run at once.
+/// When `active` is false the worker pauses without running commands.
 pub(crate) async fn capture_command_output_loop(
     shared_spec: Arc<Mutex<CaptureSpec>>,
     interval: Duration,
     tx: Sender<DiffOutput>,
+    active: Arc<AtomicBool>,
     refresh: NotifyRx,
 ) {
     // Working-copy diffs poll on `interval` and list untracked files.
@@ -41,6 +89,18 @@ pub(crate) async fn capture_command_output_loop(
     // loading line never clears.
     let mut force_send = false;
     loop {
+        if !active.load(Ordering::SeqCst) {
+            refresh.notified().await;
+            force_send = true;
+            continue;
+        }
+        // Drain any wake permit stored before we sample `active` and `spec`,
+        // so `capture_*_interruptible` only cancels on a *later* signal.
+        refresh.clear().await;
+        if !active.load(Ordering::SeqCst) {
+            force_send = true;
+            continue;
+        }
         let spec = shared_spec.lock().unwrap().clone();
         let refresh_mode = spec.refresh_mode();
         // Record the VCS stamp *before* running the diff command so a commit
@@ -62,6 +122,10 @@ pub(crate) async fn capture_command_output_loop(
                 (CachedDiff::Error(text), false)
             }
         };
+        if !active.load(Ordering::SeqCst) {
+            force_send = true;
+            continue;
+        }
         let diff = match (diff, diff_ok, spec.preamble_command()) {
             (CachedDiff::Bytes(diff_bytes), true, Some(header_cmd)) => {
                 match capture_stdout_interruptible(&header_cmd, Some(&refresh)).await {
@@ -107,6 +171,10 @@ pub(crate) async fn capture_command_output_loop(
             }
             None => CachedUntracked::Ok(Vec::new()),
         };
+        if !active.load(Ordering::SeqCst) {
+            force_send = true;
+            continue;
+        }
         if let Some(output) = cache.resolve(diff, untracked, force_send) {
             if tx.send(output).await.is_err() {
                 return;
@@ -138,5 +206,51 @@ pub(crate) async fn capture_command_output_loop(
                 force_send = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use tokio::sync::mpsc;
+    use tokio_util::task::AbortOnDropHandle;
+
+    use crate::capture::spec::CaptureSpec;
+    use crate::capture::worker::CaptureControl;
+    use crate::capture::worker::capture_command_output_loop;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_capture_loop_pauses_until_enabled() {
+        let spec = Arc::new(Mutex::new(CaptureSpec::Fixed {
+            command: vec![
+                String::from("sh"),
+                String::from("-c"),
+                String::from("printf 'hello\\n'"),
+            ],
+        }));
+        let (tx, mut rx) = mpsc::channel(1);
+        let (control, active, refresh_rx) = CaptureControl::pair(false);
+        let _task = AbortOnDropHandle::new(tokio::spawn(capture_command_output_loop(
+            spec,
+            Duration::from_millis(50),
+            tx,
+            active,
+            refresh_rx,
+        )));
+
+        // While paused, no snapshot is captured.
+        let paused = tokio::time::timeout(Duration::from_millis(80), rx.recv()).await;
+        assert_eq!(true, paused.is_err());
+
+        // Enabling capture wakes the worker and delivers the snapshot.
+        control.enable();
+        let output = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("capture did not run after enable")
+            .expect("capture channel closed");
+        assert_eq!(false, output.preamble_lines().is_empty());
     }
 }

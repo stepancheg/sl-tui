@@ -24,6 +24,7 @@ use crate::repo::pr_status::actor::PrStatusBatch;
 use crate::repo::pr_status::actor::PrStatusJob;
 use crate::repo::pr_status::status::PrStatus;
 use crate::repo::repo::DiffTool;
+use crate::repo::sl::command::WorkingCopyStatus;
 use crate::repo::sl::smartlog::SmartlogView;
 use crate::repo::sl::smartlog::current_commit_index;
 use crate::repo::sl::smartlog::fetch_smartlog;
@@ -131,6 +132,9 @@ pub(crate) struct SmartlogState {
     view: Option<SmartlogView>,
     /// Selected commit in the smartlog view (digest and index).
     sel: Option<SmartlogSelection>,
+    /// Latest working-copy status (`?`/`M`/`?M`) loaded asynchronously;
+    /// `None` while loading.
+    working_copy_status: Option<WorkingCopyStatus>,
     /// True when smartlog was opened from the diffstat page, so Esc
     /// returns there.
     pub(crate) from_files: bool,
@@ -146,6 +150,7 @@ impl SmartlogState {
         SmartlogState {
             view: None,
             sel: None,
+            working_copy_status: None,
             from_files: false,
             poll,
             pr: PrStatusState::new(pr_status_tx),
@@ -158,6 +163,14 @@ impl SmartlogState {
 
     pub(crate) fn disable_poll(&self) {
         self.poll.disable();
+    }
+
+    pub(crate) fn working_copy_status(&self) -> Option<WorkingCopyStatus> {
+        self.working_copy_status
+    }
+
+    pub(crate) fn on_working_copy_status(&mut self, status: WorkingCopyStatus) {
+        self.working_copy_status = Some(status);
     }
 
     pub(crate) fn request_pr_statuses(&mut self) {
@@ -413,39 +426,52 @@ impl SmartlogState {
     }
 }
 
-pub(crate) async fn open_smartlog(el: &mut EventLoop) -> KeyResult {
+pub(crate) fn enter_smartlog_with_view(el: &mut EventLoop, view: SmartlogView) {
+    let was_smartlog = matches!(el.mode, Mode::Smartlog);
     let from_files = match el.mode {
         Mode::Files => true,
         Mode::Smartlog => el.smartlog.from_files,
         _ => false,
     };
+    if !was_smartlog && el.capture.is_default_working_copy() && el.output.has_snapshot {
+        el.smartlog.working_copy_status = Some(WorkingCopyStatus {
+            modified: !el.output.diff.files().is_empty(),
+            untracked: !el.output.diff.untracked().is_empty(),
+        });
+    } else {
+        el.smartlog.working_copy_status = None;
+    }
+    el.capture.disable();
+    let commit_rev = el.capture.commit_rev();
+    el.smartlog.from_files = from_files;
+    el.smartlog.sel = el
+        .smartlog
+        .open_selection(was_smartlog, commit_rev.as_deref(), &view);
+    el.smartlog.pr.enqueue(&view, true);
+    el.smartlog.view = Some(view);
+    el.mode = Mode::Smartlog;
+    // Drop any poll that started before this snapshot and trigger an
+    // immediate async working-copy status scan.
+    el.smartlog.poll.bump_epoch();
+    el.smartlog.poll.enable();
+    el.smartlog.sync(&mut el.help_renderer, el.size.width, true);
+    // Put the selected commit's header at the top.
+    if let Some(view) = &el.smartlog.view {
+        if let Some(index) = el.smartlog.sel.as_ref().and_then(|sel| sel.resolve(view)) {
+            let row = commit_header_row(view, index);
+            el.help_renderer.scroll_to_line(row);
+        }
+    }
+}
+
+pub(crate) async fn open_smartlog(el: &mut EventLoop) -> KeyResult {
     if el.capture.tool != Some(DiffTool::Sl) {
         el.status_error = Some(String::from("smartlog requires sl"));
         return KeyResult::Continue;
     }
     match fetch_smartlog().await {
         Ok(view) => {
-            let commit_rev = el.capture.commit_rev();
-            el.smartlog.from_files = from_files;
-            el.smartlog.sel = el.smartlog.open_selection(
-                matches!(el.mode, Mode::Smartlog),
-                commit_rev.as_deref(),
-                &view,
-            );
-            el.smartlog.pr.enqueue(&view, true);
-            el.smartlog.view = Some(view);
-            el.mode = Mode::Smartlog;
-            // Drop any poll that started before this snapshot.
-            el.smartlog.poll.bump_epoch();
-            el.smartlog.poll.enable();
-            el.smartlog.sync(&mut el.help_renderer, el.size.width, true);
-            // Put the selected commit's header at the top.
-            if let Some(view) = &el.smartlog.view {
-                if let Some(index) = el.smartlog.sel.as_ref().and_then(|sel| sel.resolve(view)) {
-                    let row = commit_header_row(view, index);
-                    el.help_renderer.scroll_to_line(row);
-                }
-            }
+            enter_smartlog_with_view(el, view);
             KeyResult::Continue
         }
         Err(err) => {
@@ -457,6 +483,7 @@ pub(crate) async fn open_smartlog(el: &mut EventLoop) -> KeyResult {
 
 fn close_smartlog(el: &mut EventLoop) -> KeyResult {
     el.smartlog.disable_poll();
+    el.capture.enable();
     if el.smartlog.from_files {
         el.smartlog.from_files = false;
         el.mode = Mode::Files;
@@ -513,6 +540,7 @@ fn apply_smartlog_selection(el: &mut EventLoop, open: SmartlogOpen) -> KeyResult
     };
     let loading_label = format!("loading {}", spec.mode_status());
     el.capture.set_spec(spec);
+    el.capture.enable();
     el.smartlog.disable_poll();
     el.smartlog.from_files = false;
     el.mode = Mode::Output;

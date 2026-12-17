@@ -14,6 +14,7 @@ use crate::arc_error::ArcResult;
 use crate::diff::model::DiffOutput;
 use crate::repo::pr_status::actor::PR_STATUS_REFRESH;
 use crate::repo::pr_status::actor::PrStatusBatch;
+use crate::repo::sl::command::WorkingCopyStatus;
 use crate::repo::sl::smartlog_actor::SmartlogPollMsg;
 use crate::term::key_reader::KeyReader;
 
@@ -22,6 +23,7 @@ pub(crate) enum AppEvent {
     Output(DiffOutput),
     CaptureClosed,
     SmartlogPoll(SmartlogPollMsg),
+    SmartlogStatus(WorkingCopyStatus),
     PrStatuses(PrStatusBatch),
     PrStatusTick,
     Key(KeyEvent),
@@ -34,6 +36,7 @@ pub(crate) enum AppEvent {
 pub(crate) struct EventSource {
     output_rx: Receiver<DiffOutput>,
     smartlog_rx: Option<Receiver<SmartlogPollMsg>>,
+    smartlog_status_rx: Option<Receiver<WorkingCopyStatus>>,
     pr_result_rx: Option<Receiver<PrStatusBatch>>,
     pr_status_tick: Interval,
     keys: KeyReader,
@@ -43,6 +46,7 @@ impl EventSource {
     pub(crate) fn new(
         output_rx: Receiver<DiffOutput>,
         smartlog_rx: Option<Receiver<SmartlogPollMsg>>,
+        smartlog_status_rx: Option<Receiver<WorkingCopyStatus>>,
         pr_result_rx: Receiver<PrStatusBatch>,
         keys: KeyReader,
     ) -> EventSource {
@@ -54,6 +58,7 @@ impl EventSource {
         EventSource {
             output_rx,
             smartlog_rx,
+            smartlog_status_rx,
             pr_result_rx: Some(pr_result_rx),
             pr_status_tick,
             keys,
@@ -83,6 +88,14 @@ impl EventSource {
                         Some(msg) => return Ok(AppEvent::SmartlogPoll(msg)),
                         None => {
                             self.smartlog_rx = None;
+                        }
+                    }
+                }
+                status = recv_optional(&mut self.smartlog_status_rx) => {
+                    match status {
+                        Some(status) => return Ok(AppEvent::SmartlogStatus(status)),
+                        None => {
+                            self.smartlog_status_rx = None;
                         }
                     }
                 }
@@ -119,6 +132,9 @@ impl EventSource {
         }
         if let Some(msg) = try_recv_optional(&mut self.smartlog_rx) {
             return Ok(Some(AppEvent::SmartlogPoll(msg)));
+        }
+        if let Some(status) = try_recv_optional(&mut self.smartlog_status_rx) {
+            return Ok(Some(AppEvent::SmartlogStatus(status)));
         }
         if let Some(batch) = try_recv_optional(&mut self.pr_result_rx) {
             return Ok(Some(AppEvent::PrStatuses(batch)));

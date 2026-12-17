@@ -55,6 +55,8 @@ pub(crate) struct OutputState {
     /// Latest snapshot, kept so the file-list mode can list paths and stats
     /// and context changes can re-slice hunks without re-running the diff.
     pub(crate) diff: DiffOutput,
+    /// True once `diff` came from a real capture rather than a loading placeholder.
+    pub(crate) has_snapshot: bool,
     /// Displayed unified-diff context lines (`u`/`U`).
     pub(crate) context: u32,
 }
@@ -73,6 +75,7 @@ impl OutputState {
             status: None,
             marks: Marks::default(),
             diff: DiffOutput::message(""),
+            has_snapshot: false,
             context,
         }
     }
@@ -94,6 +97,7 @@ impl OutputState {
     /// Replace the diff snapshot while preserving search and mark anchors.
     pub(crate) fn apply_output(&mut self, output: DiffOutput) {
         self.diff = output;
+        self.has_snapshot = true;
         self.reproject_diff();
     }
 
@@ -124,6 +128,7 @@ impl OutputState {
     pub(crate) fn show_loading(&mut self, label: &str) {
         self.search.clear_match();
         self.diff = DiffOutput::message(label);
+        self.has_snapshot = false;
         self.renderer.set_diff(&self.diff, self.context);
         self.search.apply_highlight(&mut self.renderer);
         self.renderer.scroll_top();

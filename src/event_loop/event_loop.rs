@@ -30,12 +30,15 @@ use crate::event_loop::output::on_mark_key;
 use crate::event_loop::output::on_output_key;
 use crate::event_loop::output::on_prompt_key;
 use crate::event_loop::smartlog::SmartlogState;
+use crate::event_loop::smartlog::enter_smartlog_with_view;
 use crate::event_loop::smartlog::on_smartlog_key;
 use crate::event_loop::smartlog::open_smartlog;
 use crate::event_loop::smartlog::refresh_smartlog_after_command;
 use crate::render::bar::StatusBar;
 use crate::render::renderer::Renderer;
 use crate::repo::pr_status::actor::PrStatusBatch;
+use crate::repo::sl::command::WorkingCopyStatus;
+use crate::repo::sl::smartlog::SmartlogView;
 use crate::repo::sl::smartlog_actor::SmartlogPollMsg;
 use crate::search::history::store::History;
 use crate::term::bg::TerminalBg;
@@ -47,7 +50,6 @@ use crate::term::key_reader::KeyReader;
 use crate::term::size::Size;
 use crate::term::size::terminal_size;
 use crate::term::width::Width;
-use crate::util::notify_pair::NotifyTx;
 
 enum EventResult {
     Continue,
@@ -55,6 +57,12 @@ enum EventResult {
     CaptureClosed,
     Refresh,
     RunExternal(ExternalCommand),
+}
+
+/// First snapshot captured on the primary screen before entering alt mode.
+pub(crate) enum StartSnapshot {
+    Diff(DiffOutput),
+    Smartlog(SmartlogView),
 }
 
 /// Active base view whose pager occupies the screen body.
@@ -119,23 +127,23 @@ impl EventLoop {
     pub(crate) async fn run(
         mut self,
         guard: &mut TerminalGuard,
-        first_lines: DiffOutput,
+        first_snapshot: StartSnapshot,
         output_rx: Receiver<DiffOutput>,
         keys: KeyReader,
-        refresh_tx: NotifyTx,
         capture_task: AbortOnDropHandle<()>,
         smartlog_rx: Option<Receiver<SmartlogPollMsg>>,
+        smartlog_status_rx: Option<Receiver<WorkingCopyStatus>>,
         pr_result_rx: Receiver<PrStatusBatch>,
     ) -> ArcResult<()> {
         let result = self
             .run_loop(
                 guard,
-                first_lines,
+                first_snapshot,
                 output_rx,
                 keys,
-                refresh_tx,
                 capture_task,
                 smartlog_rx,
+                smartlog_status_rx,
                 pr_result_rx,
             )
             .await;
@@ -146,18 +154,34 @@ impl EventLoop {
     async fn run_loop(
         &mut self,
         guard: &mut TerminalGuard,
-        first_lines: DiffOutput,
+        first_snapshot: StartSnapshot,
         output_rx: Receiver<DiffOutput>,
         keys: KeyReader,
-        refresh_tx: NotifyTx,
         capture_task: AbortOnDropHandle<()>,
         smartlog_rx: Option<Receiver<SmartlogPollMsg>>,
+        smartlog_status_rx: Option<Receiver<WorkingCopyStatus>>,
         pr_result_rx: Receiver<PrStatusBatch>,
     ) -> ArcResult<()> {
-        let mut events = EventSource::new(output_rx, smartlog_rx, pr_result_rx, keys);
+        let mut events = EventSource::new(
+            output_rx,
+            smartlog_rx,
+            smartlog_status_rx,
+            pr_result_rx,
+            keys,
+        );
         let mut out = io::stdout();
-        self.on_command_output(first_lines);
-        self.open_start_view().await?;
+        match first_snapshot {
+            StartSnapshot::Diff(first_lines) => {
+                self.on_command_output(first_lines);
+                self.open_start_view().await?;
+            }
+            StartSnapshot::Smartlog(view) => {
+                let loading = format!("loading {}", self.capture.mode_status());
+                self.output.show_loading(&loading);
+                self.start_view = StartView::Diff;
+                enter_smartlog_with_view(self, view);
+            }
+        }
         loop {
             self.draw(&mut out)?;
             let mut next = Some(events.next().await?);
@@ -177,7 +201,7 @@ impl EventLoop {
                     EventResult::Refresh => {
                         // Wakes the interval wait. A permit is stored if a
                         // capture is in progress, so the next wait is skipped.
-                        refresh_tx.notify_one();
+                        self.capture.refresh();
                         // Draw right away so loading/context state is visible.
                         break;
                     }
@@ -192,7 +216,7 @@ impl EventLoop {
                             self.help_renderer.update_size(self.size);
                         }
                         self.frames.invalidate();
-                        refresh_tx.notify_one();
+                        self.capture.refresh();
                         if matches!(self.mode, Mode::Smartlog) {
                             refresh_smartlog_after_command(
                                 self,
@@ -227,6 +251,10 @@ impl EventLoop {
                     &mut self.help_renderer,
                     self.size.width,
                 );
+                EventResult::Continue
+            }
+            AppEvent::SmartlogStatus(status) => {
+                self.smartlog.on_working_copy_status(status);
                 EventResult::Continue
             }
             AppEvent::PrStatuses(batch) => {
@@ -292,11 +320,15 @@ impl EventLoop {
             }
             BaseView::Smartlog => {
                 let left = self.smartlog.enter_hint(self.capture.tool);
+                let note = match self.smartlog.working_copy_status() {
+                    Some(status) => status.status_note().unwrap_or(""),
+                    None => "L",
+                };
                 (
                     &self.help_renderer,
                     left,
                     String::from("(R)"),
-                    String::new(),
+                    note.to_owned(),
                 )
             }
             BaseView::Help => (
@@ -476,6 +508,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use crate::capture::spec::CaptureSpec;
+    use crate::capture::worker::CaptureControl;
     use crate::diff::parse::parse_diff;
     use crate::event_loop::capture::CaptureState;
     use crate::event_loop::event::AppEvent;
@@ -486,9 +519,11 @@ mod tests {
     use crate::event_loop::mode::KeyResult;
     use crate::event_loop::mode::Mode;
     use crate::event_loop::smartlog::SmartlogState;
+    use crate::event_loop::smartlog::enter_smartlog_with_view;
     use crate::repo::digest::CommitDigest;
     use crate::repo::forge::Forge;
     use crate::repo::repo::DiffTool;
+    use crate::repo::sl::command::WorkingCopyStatus;
     use crate::repo::sl::smartlog::SmartlogCommit;
     use crate::repo::sl::smartlog::SmartlogRow;
     use crate::repo::sl::smartlog::SmartlogRowKind;
@@ -512,13 +547,14 @@ mod tests {
                 tool: DiffTool::Sl,
                 rev: None,
             }));
-            let (poll, _wake_rx) = SmartlogPollControl::pair();
+            let (poll, _wake_rx, _status_wake_rx) = SmartlogPollControl::pair();
+            let (capture_control, _capture_active, _refresh_rx) = CaptureControl::pair(true);
             let (pr_status_tx, _pr_status_rx) = mpsc::unbounded_channel();
             let size = Size {
                 width: Width(80),
                 height: Height(12),
             };
-            let capture = CaptureState::new(Arc::clone(&spec), Some(DiffTool::Sl));
+            let capture = CaptureState::new(Arc::clone(&spec), Some(DiffTool::Sl), capture_control);
             let smartlog = SmartlogState::new(poll, pr_status_tx);
             let mut el = EventLoop::new(
                 TerminalBg::Dark,
@@ -1062,5 +1098,124 @@ diff --git a/a.rs b/a.rs
 
         let res = h.el.handle_event(AppEvent::CaptureClosed).await;
         assert_eq!(true, matches!(res, EventResult::CaptureClosed));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_smartlog_status_bar_shows_async_working_copy_flags_and_pauses_capture() {
+        let mut h = Harness::new(b"");
+
+        let make_view = || SmartlogView {
+            commits: vec![SmartlogCommit {
+                node: CommitDigest(String::from("aaaa11112222")),
+                parents: Vec::new(),
+                phase: String::from("draft"),
+                bookmarks: Vec::new(),
+                desc: String::from("hello"),
+                github_pr: None,
+                author: String::from("st"),
+                date_unix: TimestampsSecs(0),
+                current: true,
+            }],
+            rows: vec![
+                SmartlogRow {
+                    commit: Some(0),
+                    graph: String::from("@  "),
+                    kind: SmartlogRowKind::Header,
+                },
+                SmartlogRow {
+                    commit: Some(0),
+                    graph: String::from("   "),
+                    kind: SmartlogRowKind::Desc,
+                },
+            ],
+            forge: None,
+        };
+
+        let status_bar_text = |el: &EventLoop| -> String {
+            let frame = el.compose_frame();
+            frame
+                .rows
+                .last()
+                .map(|row| {
+                    row.line
+                        .spans
+                        .iter()
+                        .map(|s| s.content.as_ref().as_str())
+                        .collect::<String>()
+                })
+                .unwrap_or_default()
+        };
+
+        // Start in smartlog with no diff snapshot yet (as `StartView::Tree` does):
+        // capture is paused, smartlog poll is active, and status shows `L` while loading.
+        h.el.output.show_loading("loading diff -r .");
+        enter_smartlog_with_view(&mut h.el, make_view());
+        assert_eq!(true, matches!(h.el.mode, Mode::Smartlog));
+        assert_eq!(false, h.el.capture.is_active());
+        assert_eq!(true, h.el.smartlog.is_live());
+        assert_eq!(None, h.el.smartlog.working_copy_status());
+        assert_eq!(true, status_bar_text(&h.el).ends_with("(R) L Bot"));
+
+        // Async working-copy status updates the smartlog status bar with ? / M / ?M.
+        let res =
+            h.el.handle_event(AppEvent::SmartlogStatus(WorkingCopyStatus {
+                modified: false,
+                untracked: true,
+            }))
+            .await;
+        assert_eq!(true, matches!(res, EventResult::Continue));
+        assert_eq!(true, status_bar_text(&h.el).ends_with("(R) ? Bot"));
+
+        let res =
+            h.el.handle_event(AppEvent::SmartlogStatus(WorkingCopyStatus {
+                modified: true,
+                untracked: false,
+            }))
+            .await;
+        assert_eq!(true, matches!(res, EventResult::Continue));
+        assert_eq!(true, status_bar_text(&h.el).ends_with("(R) M Bot"));
+
+        let res =
+            h.el.handle_event(AppEvent::SmartlogStatus(WorkingCopyStatus {
+                modified: true,
+                untracked: true,
+            }))
+            .await;
+        assert_eq!(true, matches!(res, EventResult::Continue));
+        assert_eq!(true, status_bar_text(&h.el).ends_with("(R) ?M Bot"));
+
+        // Clean working copy hides the indicator.
+        let res =
+            h.el.handle_event(AppEvent::SmartlogStatus(WorkingCopyStatus::default()))
+                .await;
+        assert_eq!(true, matches!(res, EventResult::Continue));
+        assert_eq!(true, status_bar_text(&h.el).ends_with("(R)  Bot"));
+
+        // Explicit smartlog refresh shows `L` again until the new scan finishes.
+        enter_smartlog_with_view(&mut h.el, make_view());
+        assert_eq!(None, h.el.smartlog.working_copy_status());
+        assert_eq!(true, status_bar_text(&h.el).ends_with("(R) L Bot"));
+
+        // Leaving smartlog via Esc stops smartlog polling and resumes capture.
+        let res = h.press(KeyCode::Esc).await;
+        assert_eq!(true, matches!(res, KeyResult::Continue));
+        assert_eq!(true, matches!(h.el.mode, Mode::Output));
+        assert_eq!(false, h.el.smartlog.is_live());
+        assert_eq!(true, h.el.capture.is_active());
+
+        // Re-entering smartlog after a live `diff -r .` snapshot seeds both
+        // modified and untracked flags immediately while the async scan refreshes.
+        let mut diff = parse_diff(&single_file_diff("a.rs"));
+        diff.set_untracked(vec![String::from("new_a.rs")]);
+        h.el.on_command_output(diff);
+        enter_smartlog_with_view(&mut h.el, make_view());
+        assert_eq!(
+            Some(WorkingCopyStatus {
+                modified: true,
+                untracked: true,
+            }),
+            h.el.smartlog.working_copy_status()
+        );
+        assert_eq!(true, status_bar_text(&h.el).ends_with("(R) ?M Bot"));
     }
 }
