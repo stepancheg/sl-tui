@@ -1,8 +1,10 @@
+use std::cmp;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 
 use tokio::sync::mpsc::Sender;
 
@@ -22,6 +24,16 @@ use crate::repo::stamp::VcsWaitOutcome;
 use crate::repo::stamp::wait_for_vcs_change;
 use crate::util::notify_pair::NotifyRx;
 use crate::util::notify_pair::NotifyTx;
+
+/// Cap for adaptive backoff between background working-copy polls in large repos.
+const MAX_POLL_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Delay before the next working-copy poll: at least `interval`, scaling
+/// up to `elapsed` (capped at [`MAX_POLL_BACKOFF`]) so slow commands
+/// in large repositories keep background CPU usage bounded.
+pub(crate) fn adaptive_poll_delay(interval: Duration, elapsed: Duration) -> Duration {
+    cmp::max(interval, cmp::min(elapsed, MAX_POLL_BACKOFF))
+}
 
 /// Control handle shared between the UI loop and [`capture_command_output_loop`].
 pub(crate) struct CaptureControl {
@@ -110,6 +122,7 @@ pub(crate) async fn capture_command_output_loop(
             RefreshMode::PollWorkingCopy | RefreshMode::Once => None,
         };
         let command = spec.command();
+        let started = Instant::now();
         let outcome = capture_command_output_interruptible(&command, Some(&refresh)).await;
         let (diff, diff_ok) = match outcome {
             Ok(CaptureOutcome::Interrupted) => {
@@ -171,6 +184,7 @@ pub(crate) async fn capture_command_output_loop(
             }
             None => CachedUntracked::Ok(Vec::new()),
         };
+        let elapsed = started.elapsed();
         if !active.load(Ordering::SeqCst) {
             force_send = true;
             continue;
@@ -183,8 +197,9 @@ pub(crate) async fn capture_command_output_loop(
         }
         match refresh_mode {
             RefreshMode::PollWorkingCopy => {
+                let delay = adaptive_poll_delay(interval, elapsed);
                 tokio::select! {
-                    () = tokio::time::sleep(interval) => {}
+                    () = tokio::time::sleep(delay) => {}
                     () = refresh.notified() => {
                         force_send = true;
                     }
@@ -220,7 +235,34 @@ mod tests {
 
     use crate::capture::spec::CaptureSpec;
     use crate::capture::worker::CaptureControl;
+    use crate::capture::worker::MAX_POLL_BACKOFF;
+    use crate::capture::worker::adaptive_poll_delay;
     use crate::capture::worker::capture_command_output_loop;
+
+    #[test]
+    fn test_adaptive_poll_delay_scales_and_caps() {
+        let interval = Duration::from_millis(500);
+        // Fast repos use the configured polling interval.
+        assert_eq!(
+            interval,
+            adaptive_poll_delay(interval, Duration::from_millis(20))
+        );
+        // Slow commands back off to elapsed.
+        assert_eq!(
+            Duration::from_secs(5),
+            adaptive_poll_delay(interval, Duration::from_secs(5))
+        );
+        // Very slow commands cap at MAX_POLL_BACKOFF.
+        assert_eq!(
+            MAX_POLL_BACKOFF,
+            adaptive_poll_delay(interval, Duration::from_secs(60))
+        );
+        // An explicit interval larger than the cap is still honored.
+        assert_eq!(
+            Duration::from_secs(45),
+            adaptive_poll_delay(Duration::from_secs(45), Duration::from_secs(60))
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn test_capture_loop_pauses_until_enabled() {

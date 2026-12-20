@@ -1,4 +1,3 @@
-use std::cmp;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -12,6 +11,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::capture::exec::CaptureOutcome;
 use crate::capture::exec::capture_stdout_interruptible;
+use crate::capture::worker::adaptive_poll_delay;
 use crate::repo::repo::DiffTool;
 use crate::repo::sl::command::WorkingCopyStatus;
 use crate::repo::sl::command::parse_sl_working_copy_status;
@@ -24,9 +24,6 @@ use crate::repo::stamp::VcsWaitOutcome;
 use crate::repo::stamp::wait_for_vcs_change;
 use crate::util::notify_pair::NotifyRx;
 use crate::util::notify_pair::NotifyTx;
-
-/// Cap for adaptive backoff between background working-copy status scans in large repos.
-const MAX_STATUS_BACKOFF: Duration = Duration::from_secs(30);
 
 /// One smartlog snapshot from the background poll, tagged with the
 /// epoch observed when the fetch started.
@@ -205,16 +202,6 @@ async fn smartlog_poll_loop(
     }
 }
 
-/// Delay before the next working-copy status scan: at least `interval`, scaling
-/// up to `2 * elapsed` (capped at [`MAX_STATUS_BACKOFF`]) so slow working-copy
-/// scans in large repositories stay lightweight.
-fn working_copy_status_poll_delay(interval: Duration, elapsed: Duration) -> Duration {
-    cmp::max(
-        interval,
-        cmp::min(elapsed.saturating_mul(2), MAX_STATUS_BACKOFF),
-    )
-}
-
 /// Poll pending working-copy changes (`?`/`M`/`?M`) asynchronously while `live` is set.
 async fn working_copy_status_poll_loop(
     live: Arc<AtomicBool>,
@@ -245,6 +232,7 @@ async fn working_copy_status_poll_loop(
         let seen_epoch = epoch.load(Ordering::SeqCst);
         let started = Instant::now();
         let outcome = capture_stdout_interruptible(&command, Some(&wake)).await;
+        let elapsed = started.elapsed();
         if !live.load(Ordering::SeqCst) {
             last_sent = None;
             last_epoch = None;
@@ -271,43 +259,10 @@ async fn working_copy_status_poll_loop(
         if epoch.load(Ordering::SeqCst) != seen_epoch {
             continue;
         }
-        let delay = working_copy_status_poll_delay(interval, started.elapsed());
+        let delay = adaptive_poll_delay(interval, elapsed);
         tokio::select! {
             () = tokio::time::sleep(delay) => {}
             () = wake.notified() => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use crate::repo::sl::smartlog_actor::MAX_STATUS_BACKOFF;
-    use crate::repo::sl::smartlog_actor::working_copy_status_poll_delay;
-
-    #[test]
-    fn test_working_copy_status_poll_delay_scales_and_caps() {
-        let interval = Duration::from_millis(500);
-        // Fast repos use the configured polling interval.
-        assert_eq!(
-            interval,
-            working_copy_status_poll_delay(interval, Duration::from_millis(20))
-        );
-        // Slow scans back off to 2x elapsed.
-        assert_eq!(
-            Duration::from_secs(10),
-            working_copy_status_poll_delay(interval, Duration::from_secs(5))
-        );
-        // Very slow scans cap at MAX_STATUS_BACKOFF.
-        assert_eq!(
-            MAX_STATUS_BACKOFF,
-            working_copy_status_poll_delay(interval, Duration::from_secs(60))
-        );
-        // An explicit interval larger than the cap is still honored.
-        assert_eq!(
-            Duration::from_secs(45),
-            working_copy_status_poll_delay(Duration::from_secs(45), Duration::from_secs(60))
-        );
     }
 }
